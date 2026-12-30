@@ -20,19 +20,22 @@ priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> f
     move report.warnings
 }
 
+priv fn try_reuse(mut session: Session, doc: heme.Document, previous: heme.Document, mut client: heme.Client) -> bool {
+    let .Some(index) = session.drafts.index_of_str_opt(doc.uri()) else { return false }
+    let reused = false
+    session.drafts.with_value_mut(index, |mut draft| {
+        reused = reuse(mut draft, previous, doc)
+        if reused { client.publish_diagnostics(doc, findings(mut draft, doc)) }
+    })
+    reused
+}
+
 priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client) {
     let doc = ctx.document
     // Heme filters other language IDs before storage. An explicit US
     // filename also stays out of the index after a manual mode override.
     if conflicting_suffix(doc.uri()) { return }
-    if ctx.previous is .Some(previous) && session.drafts.index_of_str_opt(doc.uri()) is .Some(index) {
-        let reused = false
-        session.drafts.with_value_mut(index, |mut draft| {
-            reused = reuse(mut draft, previous, doc)
-            if reused { client.publish_diagnostics(doc, findings(mut draft, doc)) }
-        })
-        if reused { return }
-    }
+    if ctx.previous is .Some(previous) && try_reuse(mut session, doc, previous, mut client) { return }
     let draft = parse(doc)
     client.publish_diagnostics(doc, findings(mut draft, doc))
     session.drafts.insert(doc.uri().to_owned(), move draft)
@@ -78,7 +81,7 @@ priv fn describe(draft: Draft, id: u64) -> str {
     text
 }
 
-priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<heme.Hover> {
+priv fn hover(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.Hover> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     if measure_hover(draft.measures, pos) is .Some(answer) { return .Value(move answer) }
     if illustration_hover(draft.examples, pos) is .Some(answer) { return .Value(move answer) }
@@ -112,28 +115,28 @@ priv fn locations(draft: Draft, doc: heme.Document, id: u64, headings: bool, lin
     result
 }
 
-priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position) -> heme.Answer<Vec<heme.Location>> {
+priv fn definition(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client) -> heme.Answer<heme.GotoResult> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
     if measure_locations(draft.measures, ctx.document, pos, true, false) is .Some(links) {
-        return .Value(move links)
+        return .Value(.Locations(move links))
     }
     if illustration_definition(draft.examples, ctx.document, pos) is .Some(links) {
-        return .Value(move links)
+        return .Value(.Locations(move links))
     }
     let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(locations(draft, ctx.document, mark.id, true, false))
+    .Value(.Locations(locations(draft, ctx.document, mark.id, true, false)))
 }
 
-priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, include: bool) -> heme.Answer<Vec<heme.Location>> {
+priv fn references(mut session: Session, ctx: heme.Context, params: heme.ReferenceParams, mut _client: heme.Client) -> heme.Answer<Vec<heme.Location>> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
-    if measure_locations(draft.measures, ctx.document, pos, false, include) is .Some(links) {
+    if measure_locations(draft.measures, ctx.document, params.position, false, params.include_declaration) is .Some(links) {
         return .Value(move links)
     }
-    if illustration_links(draft.examples, ctx.document, pos, include) is .Some(links) {
+    if illustration_links(draft.examples, ctx.document, params.position, params.include_declaration) is .Some(links) {
         return .Value(move links)
     }
-    let .Some(mark) = target(draft, pos) else { return .Empty }
-    .Value(locations(draft, ctx.document, mark.id, include, true))
+    let .Some(mark) = target(draft, params.position) else { return .Empty }
+    .Value(locations(draft, ctx.document, mark.id, params.include_declaration, true))
 }
 
 priv fn server() -> heme.Server<Session> {

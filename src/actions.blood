@@ -1,6 +1,6 @@
 namespace jppatentls
 
-priv fn quick_fixes(mut session: Session, ctx: heme.Context, selection: heme.Range, request: heme.CodeActionContext)
+priv fn quick_fixes(mut session: Session, ctx: heme.Context, selection: heme.Range, request: heme.CodeActionContext, mut _client: heme.Client)
     -> heme.Answer<Vec<heme.CodeAction>> {
     let doc = ctx.document
     let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Empty }

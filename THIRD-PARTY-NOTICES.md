@@ -1,6 +1,6 @@
 # Third-party notices
 
-Heme JP Patent derives from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). The native server uses [Heme at cb17d6c](https://github.com/Ameyanagi/heme-lsp/tree/cb17d6ca482dddbe6fd755289e4db646bbf4c0e1) and the [Blood 0.0.26 standard library and JSON-RPC package](https://github.com/anomalyco/blood/tree/v0.0.26). The corresponding [upstream notices](https://github.com/anomalyco/blood/blob/v0.0.26/THIRD-PARTY-NOTICES.md) describe the components of that distribution. The editor client uses the VS Code language client. Its runtime dependencies include their license files in `node_modules`.
+Heme JP Patent derives from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). The native server uses [Heme at 4fb9c4c](https://github.com/Ameyanagi/heme-lsp/tree/4fb9c4c58c669187d8344fdc48f63712a4eedec2) and the [Blood 0.0.26 standard library and JSON-RPC package](https://github.com/anomalyco/blood/tree/v0.0.26). The corresponding [upstream notices](https://github.com/anomalyco/blood/blob/v0.0.26/THIRD-PARTY-NOTICES.md) describe the components of that distribution. The editor client uses the VS Code language client. Its runtime dependencies include their license files in `node_modules`.
 
 ## Blood
 

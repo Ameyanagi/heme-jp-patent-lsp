@@ -5,10 +5,10 @@ test "wrapped lists preserve duplicate detection and span a missing interior num
     let warnings = diagnostics(draft)
     assert draft.claims.len() == 3 && draft.links.len() == 2
     assert warnings.len() == 2
-    assert warnings[0].code == .Some("missing-claim") && warnings[0].message.contains("請求項２")
+    assert warnings[0].code == .Some(.Text("missing-claim")) && warnings[0].message.contains("請求項２")
     assert warnings[0].range == span(draft.links[0])
     assert warnings[0].range.start.line == 2 && warnings[0].range.end.line == 3
-    assert warnings[1].code == .Some("repeated-reference")
+    assert warnings[1].code == .Some(.Text("repeated-reference"))
     assert warnings[1].range.start.line == 4
 }
 
@@ -173,7 +173,7 @@ test "a comma can wrap before a conjunction, including when the next line contai
         let draft = jp("【請求項１】灯。\n【請求項２】蓋。\n【請求項３】請求項１$join２又は１に記載。")
         assert draft.links.len() == 3 && draft.links[1].first.id == 2
         let warnings = diagnostics(draft)
-        assert warnings.len() == 1 && warnings[0].code == .Some("repeated-reference")
+        assert warnings.len() == 1 && warnings[0].code == .Some(.Text("repeated-reference"))
         assert warnings[0].range == draft.links[2].first.range
         let units = jp("【請求項１】灯。\n【請求項２】請求項１$join２０～３０℃の温度。")
         assert units.links.len() == 1 && diagnostics(units).is_empty()

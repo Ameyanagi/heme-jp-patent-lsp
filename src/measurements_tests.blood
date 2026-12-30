@@ -20,9 +20,9 @@ test "preference chains show comparable examples and lead back to exact source r
         assert detail.contains("より好ましくは") && detail.contains("請求項１")
         assert detail.find("比較例１")? < detail.find("基本範囲")?
         assert detail.find("比較例１")? < detail.find("より好ましくは")?
-        let origins = c.definition(uri, example)?.get()?
-        assert origins.len() == 1 && origins[0].range.start == base
-        let sources = c.references(uri, fine, true)?.get()?
+        assert c.definition(uri, example)?.get()? is .Locations(origins)
+            && origins.len() == 1 && origins[0].range.start == base
+        let sources = c.references(uri, position: fine, include_declaration: true)?.get()?
         assert sources.len() == 8
         let comparison = c.hover(uri, example)?.get()?.contents.value
         assert comparison.contains("１７μｍ以上２０μｍ以下") && comparison.contains("範囲内")
@@ -43,7 +43,7 @@ test "an edit of one intermediate preference checks the next range and clears on
     let report = c.diagnostics(uri).get()?
     assert report.version == .Some(2) && report.diagnostics.len() == 1
     let note = report.diagnostics[0]
-    assert note.range == offending && note.code == .Some("preference-range")
+    assert note.range == offending && note.code == .Some(.Text("preference-range"))
     assert note.message.contains("上限") && note.message.contains("１９μｍ")
     assert note.related_information.len() == 1 && note.related_information[0].location.range.contains(bound.start)
     assert c.code_actions(uri, offending)?.get()?.is_empty()
@@ -112,7 +112,7 @@ test "empty intervals produce one precise warning and no manufactured repair" {
     let c = heme.TestClient.new(move server())?
     c.open(uri, JP_LANGUAGE, "【書類名】明細書\n温度は１０℃以上１０℃未満である。")?
     let warnings = c.diagnostics(uri).get()?.diagnostics
-    assert warnings.len() == 1 && warnings[0].code == .Some("empty-measure-range")
+    assert warnings.len() == 1 && warnings[0].code == .Some(.Text("empty-measure-range"))
     let span = warnings[0].range
     assert c.code_actions(uri, span)?.get()?.is_empty()
     c.replace(uri, "【書類名】明細書\n温度は１０℃以上１０℃以下である。")?
@@ -158,6 +158,6 @@ test "detailed description excerpts without a document label still check reverse
     let c = heme.TestClient.new(move server())?
     c.open(uri, JP_LANGUAGE, "【発明の詳細な説明】\n【００１０】\n膜厚は３０μｍ以上１０μｍ以下である。")?
     let warnings = c.diagnostics(uri).get()?.diagnostics
-    assert warnings.len() == 1 && warnings[0].code == .Some("empty-measure-range")
+    assert warnings.len() == 1 && warnings[0].code == .Some(.Text("empty-measure-range"))
     c.shutdown()?
 }

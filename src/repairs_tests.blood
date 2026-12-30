@@ -10,7 +10,7 @@ test "the exercise replaces just the missing number by 請求項２ in every enc
         let doc = snapshot(exercise(), encoding, 1)
         let draft = parse(doc)
         let warnings = findings(mut draft, doc)
-        assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+        assert warnings.len() == 1 && warnings[0].code == .Some(.Text("missing-claim"))
         let range = warnings[0].range
         let options = repair_candidates(doc, draft, range)
         // Claim 4 contains a range. The earlier single references in
@@ -116,7 +116,7 @@ test "each candidate preserves the digit width and changes only the exact number
     let doc = snapshot(move text, encoding, 1)
     let draft = parse(doc)
     let warnings = findings(mut draft, doc)
-    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    assert warnings.len() == 1 && warnings[0].code == .Some(.Text("missing-claim"))
     let choices = repair_candidates(doc, draft, warnings[0].range)
     assert choices.len() == 1
     let edit = choices[0].edit
@@ -163,7 +163,7 @@ test "an unreported missing number cannot be repaired using the warning summary"
     let doc = snapshot(move text, .Utf16, 1)
     let draft = parse(doc)
     let warnings = findings(mut draft, doc)
-    assert draft.reported_missing.len() == WARNING_LIMIT && warnings[WARNING_LIMIT].code == .Some("warning-limit")
+    assert draft.reported_missing.len() == WARNING_LIMIT && warnings[WARNING_LIMIT].code == .Some(.Text("warning-limit"))
     assert repair_candidates(doc, draft, warnings[WARNING_LIMIT - 1].range).len() == 1
     assert repair_candidates(doc, draft, warnings[WARNING_LIMIT].range).is_empty()
     assert repair_candidates(doc, draft, draft.links[WARNING_LIMIT + 1].first.range).is_empty()
@@ -236,7 +236,7 @@ test "an unfinished possible target withholds edits while keeping the visible wa
         let draft = jp("$text$tail")
         assert draft.incomplete_heading && draft.claims.len() == 2
         let warnings = diagnostics(draft)
-        assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+        assert warnings.len() == 1 && warnings[0].code == .Some(.Text("missing-claim"))
         assert choices("$text$tail").is_empty()
         compare_change(text, "$text$tail", false)
         compare_change("$text$tail", text, false)

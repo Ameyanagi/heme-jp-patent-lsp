@@ -115,7 +115,7 @@ scripts/fetch.sh
 blood build --frozen --release -o heme-jp-patent-lsp
 ```
 
-Send `languageId` exactly `heme-patent-jp`. Heme ignores other language IDs before storing a snapshot, even on a `.jppat` URI. The server also skips analysis for `.uspat` paths if the user overrides their mode. Untitled buffers and neutral names such as `.txt` follow the selected mode. Its diagnostic source is `heme-jp-patent`. It supports UTF-8, UTF-16 and UTF-32 positions, incremental synchronization, symbols, hover, definitions, references, completion and Quick Fixes. For [versioned edits](https://github.com/Ameyanagi/heme-lsp/blob/cb17d6ca482dddbe6fd755289e4db646bbf4c0e1/docs/actions.md), advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards late actions if the document closes, changes version or language, or the request is canceled.
+Send `languageId` exactly `heme-patent-jp`. Heme ignores other language IDs before storing a snapshot, even on a `.jppat` URI. The server also skips analysis for `.uspat` paths if the user overrides their mode. Untitled buffers and neutral names such as `.txt` follow the selected mode. Its diagnostic source is `heme-jp-patent`. It supports UTF-8, UTF-16 and UTF-32 positions, incremental synchronization, symbols, hover, definitions, references, completion and Quick Fixes. For [versioned edits](https://github.com/Ameyanagi/heme-lsp/blob/4fb9c4c58c669187d8344fdc48f63712a4eedec2/docs/actions.md), advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards late actions if the document closes, changes version or language, or the request is canceled.
 
 Local edits rescan from the preceding heading through the next unchanged heading. Later positions shift and diagnostics are rechecked across the draft. Changed section labels and ambiguous boundaries trigger a full rebuild. A range occupies one index entry. Beyond 4,096 headings or 16,384 citation entries the server reports a limit and discards the partial index. Heme caps LSP payloads at 16 MiB.
 
@@ -149,6 +149,6 @@ For [paired edit and full-parse benchmarks](src/benchmark_tests.blood), use `blo
 
 ## Provenance and license
 
-This independent Japanese server was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). Its Blood namespace is `jppatentls`. The [manifest](package.blood) and [lock](package.lock) pin the public [Heme framework at cb17d6c](https://github.com/Ameyanagi/heme-lsp/commit/cb17d6ca482dddbe6fd755289e4db646bbf4c0e1).
+This independent Japanese server was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). Its Blood namespace is `jppatentls`. The [manifest](package.blood) and [lock](package.lock) pin the public [Heme framework at 4fb9c4c](https://github.com/Ameyanagi/heme-lsp/commit/4fb9c4c58c669187d8344fdc48f63712a4eedec2).
 
 You may use the original code under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The SPDX expression is `MIT OR Apache-2.0`. See [third-party notices](THIRD-PARTY-NOTICES.md) for upstream components.
