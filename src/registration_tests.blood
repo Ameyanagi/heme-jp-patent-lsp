@@ -1,0 +1,32 @@
+namespace jppatentls
+
+test "every registration passes the static checks and an incomplete one names its field" {
+    handlers().validate()?
+    let app = server()?
+    assert app.documents().len() == 0
+    let partial = handlers()
+    partial.structure.incoming_calls = .None
+    assert (try heme.Server.checked(move Session {}, move partial)) is .Err(e) && e.field.contains("incoming_calls")
+    let silent = handlers()
+    silent.completion = .None
+    assert (try silent.validate()) is .Err(e) && e.field == "completion_triggers"
+    let unlabelled = handlers()
+    unlabelled.document_symbol_label = .Some(" ")
+    assert (try unlabelled.validate()) is .Err(e) && e.field == "document_symbol_label"
+}
+
+test "each profile sees the outline label it supports and pushed warnings only" {
+    for (profile, expected) in [(heme.TestProfile.Minimal, false), (.Standard, true), (.Modern, true)] {
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile })?
+        let caps = c.capabilities()
+        let .Some(symbols) = caps.symbols else { assert false; return }
+        assert symbols.label == if expected { .Some("特許請求の範囲") } else { .None }
+        assert caps.document_highlight == .Some(true) && caps.folding_range == .Some(true)
+        assert caps.selection_range == .Some(true) && caps.call_hierarchy == .Some(true)
+        assert caps.inlay_hint is .Some(inlay) && inlay.resolve_provider.is_none()
+        assert caps.pull.is_none()
+        c.open("untitled:label", JP_LANGUAGE, "【請求項１】請求項９の灯。")?
+        assert c.diagnostics("untitled:label").get()?.diagnostics.len() == 1
+        c.shutdown()?
+    }
+}

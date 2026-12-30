@@ -1,0 +1,165 @@
+namespace jppatentls
+
+// A step that does not enclose the previous one is skipped. Heme refuses a
+// chain beyond MAX_SELECTION_PARENTS, which push_parent also checks.
+priv fn widen(mut item: heme.SelectionRange, range: heme.Range) {
+    let count = item.parents.len()
+    let inner = if count == 0 { item.range } else { item.parents[count - 1] }
+    if range != inner { let _ = item.push_parent(range) }
+}
+
+// Digits around the caret, including a decimal point between two digits.
+priv fn number_span(s: str, at: u64) -> Option<(u64, u64)> {
+    let start = at
+    while start > 0 {
+        let i = s.floor_char_boundary(start - 1)
+        if digit(s, i).is_none() {
+            let point = s.matches_at(i, ".") || s.matches_at(i, "．")
+            if !point || i == 0 || digit(s, start).is_none() || digit(s, s.floor_char_boundary(i - 1)).is_none() { break }
+        }
+        start = i
+    }
+    let end = at
+    while end < s.len() {
+        let next = end + std.text.scalar_len(s.byte(end))
+        if digit(s, end).is_none() {
+            let point = s.matches_at(end, ".") || s.matches_at(end, "．")
+            if !point || end == start || digit(s, next).is_none() || digit(s, s.floor_char_boundary(end - 1)).is_none() { break }
+        }
+        end = next
+    }
+    if start == end { return .None }
+    .Some((start, end))
+}
+
+// A label such as 【請求項１】 or 【実施例１】, brackets included.
+priv fn label_span(s: str, at: u64) -> Option<(u64, u64)> {
+    let result: Option<(u64, u64)> = .None
+    let from: u64 = 0
+    while from <= at {
+        let .Ok(start) = try s.find_from("【", from) else { break }
+        if start > at { break }
+        let .Ok(close) = try s.find_from("】", start) else { break }
+        let end = close + "】".len()
+        if at <= end { result = .Some((start, end)) }
+        from = end
+    }
+    result
+}
+
+// 請求項１～３ with the keyword, if it is printed directly before the number.
+priv fn citation(doc: heme.Document, link: Link) -> Option<heme.Range> {
+    let whole = span(link)
+    let line = doc.line(whole.start.line)?
+    let first = doc.offset_at(whole.start)? - doc.line_start(whole.start.line)?
+    let end = trimmed_end(line[..first])
+    if !line[..end].ends_with("請求項") { return .Some(whole) }
+    let word = doc.line_range(whole.start.line, end - "請求項".len(), first)?
+    .Some(heme.Range { start: word.start, end: whole.end })
+}
+
+priv fn claim_at(draft: Draft, point: heme.Position) -> Option<u64> {
+    let after = std.slice.partition_point(draft.claims, |claim| { claim.block.start.at_or_before(point) })
+    if after == 0 || !draft.claims[after - 1].block.touches(point) { return .None }
+    .Some(after - 1)
+}
+
+priv fn leaf(doc: heme.Document, draft: Draft, point: heme.Position, line: str, at: u64) -> heme.SelectionRange from {} {
+    // The same precedence at a shared boundary as in hover and definition.
+    if target(draft, point) is .Some(mark) { return heme.SelectionRange.new(mark.range) }
+    if number_span(line, at) is .Some((start, end)) && doc.line_range(point.line, start, end) is .Some(range) {
+        return heme.SelectionRange.new(range)
+    }
+    heme.SelectionRange.at(point)
+}
+
+priv fn widen_tokens(mut item: heme.SelectionRange, doc: heme.Document, draft: Draft, point: heme.Position, line: str, at: u64) {
+    let after = std.slice.partition_point(draft.links, |link| { link.first.range.start.at_or_before(point) })
+    if after > 0 && span(draft.links[after - 1]).touches(point) { widen(mut item, span(draft.links[after - 1])) }
+    // Before the first digit the caret can still be on the keyword.
+    for i in after.saturating_sub(1)..std.num.min(after + 1, draft.links.len()) {
+        if citation(doc, draft.links[i]) is .Some(range) && range.touches(point) { widen(mut item, range) }
+    }
+    if label_span(line, at) is .Some((start, end)) && doc.line_range(point.line, start, end) is .Some(range) {
+        widen(mut item, range)
+    }
+    if measure_at(draft.measures, point) is .Some(i) {
+        if draft.measures[i].range.touches(point) { widen(mut item, draft.measures[i].range) }
+        widen(mut item, draft.measures[i].hit)
+    }
+    for site in draft.examples.sites {
+        if site.range.touches(point) { widen(mut item, site.range) }
+    }
+    for group in draft.examples.groups {
+        if group.range.touches(point) { widen(mut item, group.range) }
+    }
+}
+
+// The text of the line without its indentation. A trailing note is included
+// only if the caret is in it, and a caret in the indentation selects the line.
+priv fn line_step(doc: heme.Document, number: u64, line: str, at: u64) -> Option<heme.Range> {
+    let start = spaces(line, 0)
+    let note = comment_start(line)
+    let end = trimmed_end(if at <= note && note > start { line[..note] } else { line })
+    if start <= at && at <= end { return doc.line_range(number, start, end) }
+    doc.line_range(number, 0, line.len())
+}
+
+// The index extends a claim up to a trailing note. Leave out the space before
+// the note, which would add a step without any visible text.
+priv fn claim_text(doc: heme.Document, block: heme.Range) -> Option<heme.Range> {
+    let line = doc.line(block.end.line)?
+    let base = doc.line_start(block.end.line)?
+    let end = trimmed_end(line[..doc.offset_at(block.end)? - base])
+    .Some(heme.Range { start: block.start, end: doc.position_at(base + end)? })
+}
+
+// Headings can share a physical line, so keep this step inside its claim.
+priv fn clip(range: heme.Range, outer: heme.Range) -> heme.Range {
+    let result = range
+    if result.start.at_or_before(outer.start) { result.start = outer.start }
+    if outer.end.at_or_before(result.end) { result.end = outer.end }
+    result
+}
+
+priv fn selection_at(doc: heme.Document, draft: Draft, parts: Vec<Passage>, notes: Vec<heme.Range>, point: heme.Position)
+    -> Option<heme.SelectionRange> from {} {
+    let line = doc.line(point.line)?
+    let at = doc.offset_at(point)? - doc.line_start(point.line)?
+    let item = leaf(doc, draft, point, line, at)
+    widen_tokens(mut item, doc, draft, point, line, at)
+    let claim: Option<heme.Range> = if claim_at(draft, point) is .Some(i) {
+        claim_text(doc, draft.claims[i].block)
+    } else { .None }
+    let inner = claim
+    // Children follow their parents, so the last match is the innermost.
+    for part in parts {
+        if claim.is_none() && part.range.touches(point) { inner = .Some(part.range) }
+    }
+    let step = line_step(doc, point.line, line, at)?
+    if inner is .Some(outer) { step = clip(step, outer) }
+    widen(mut item, step)
+    for note in notes { if note.touches(point) { widen(mut item, note) } }
+    if claim is .Some(block) { widen(mut item, block) }
+    let i = parts.len()
+    while i > 0 {
+        i -= 1
+        if parts[i].range.touches(point) { widen(mut item, parts[i].range) }
+    }
+    widen(mut item, doc.range(0, doc.text().len())?)
+    .Some(item)
+}
+
+priv fn expand_selection(mut session: Session, ctx: heme.Context, points: [heme.Position], mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.SelectionRange>> {
+    let doc = ctx.document
+    let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Empty }
+    let parts = sections(doc, draft)
+    let notes = note_blocks(doc)
+    let result: Vec<heme.SelectionRange> = []
+    for point in points {
+        let .Some(item) = selection_at(doc, draft, parts, notes, point) else { return .Empty }
+        result.push(item)
+    }
+    .Value(result)
+}

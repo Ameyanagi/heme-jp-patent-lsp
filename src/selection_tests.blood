@@ -1,0 +1,96 @@
+namespace jppatentls
+
+priv fn step_texts(doc: heme.Document, item: heme.SelectionRange) -> str {
+    let out = ""
+    for i in 0..item.parents.len() + 1 {
+        let range = if i == 0 { item.range } else { item.parents[i - 1] }
+        let a = doc.offset_at(range.start) ?? 0
+        let z = doc.offset_at(range.end) ?? 0
+        if i > 0 { out.push("¦") }
+        out.push(doc.text()[a..z])
+    }
+    out
+}
+
+priv fn check_steps(text: str, marked: str, expected: str) fails { heme.TestError, heme.RegistrationError, std.NotFound } {
+    for encoding in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding, profile })?
+            let uri = "untitled:select"
+            let at = c.open_at(uri, JP_LANGUAGE, text.replace(marked.replace("|", ""), marked))?
+            assert c.workspace().documents.get(uri).get()?.text() == text
+            let doc = snapshot(text.clone(), encoding, 1)
+            let items = c.selection_range(uri, [at])?.get()?
+            assert items.len() == 1
+            assert step_texts(doc, items[0]) == expected
+            c.shutdown()?
+        }
+    }
+}
+
+test "a citation grows through its interval, keyword, line, claim and claims section" {
+    let head = "【書類名】特許請求の範囲"
+    let claim = "【請求項４】\r\n　💧の、請求項１～３のいずれか１項に記載の灯、\r\n　及び台。"
+    let line = "💧の、請求項１～３のいずれか１項に記載の灯、"
+    let text = "$head\r\n【請求項１】灯。\r\n$claim\r\n\r\n【書類名】図面\r\n"
+    let section = "$head\r\n【請求項１】灯。\r\n$claim"
+    check_steps(text, "|１～３", "１¦１～３¦請求項１～３¦${line}¦${claim}¦${section}¦${text}")?
+    check_steps(text, "１～３|", "３¦１～３¦請求項１～３¦${line}¦${claim}¦${section}¦${text}")?
+    check_steps(text, "請|求項１～３", "¦請求項１～３¦${line}¦${claim}¦${section}¦${text}")?
+    check_steps(text, "|　💧", "¦　$line¦${claim}¦${section}¦${text}")?
+}
+
+test "a heading grows from its number to its label, line and claim" {
+    let text = "【請求項１２】灯。【請求項１３】台、\n　請求項１２の台。"
+    let last = "【請求項１３】台、\n　請求項１２の台。"
+    check_steps(text, "【請求項|１２】", "１２¦【請求項１２】¦【請求項１２】灯。¦${text}")?
+    // Two claims share this line. A caret between them starts the second.
+    check_steps(text, "|【請求項１３】", "¦【請求項１３】¦【請求項１３】台、¦${last}¦${text}")?
+}
+
+test "a measurement grows through its value, statement and example" {
+    let example = "【実施例１】\n【００１２】\n　金属は銅である。膜厚は１．５μｍ以上１２μｍ以下である。"
+    let text = "【書類名】明細書\n【発明を実施するための形態】\n金属としては、例えば、銅及びチタンが挙げられる。\n$example\n【符号の説明】\n　１　板"
+    let line = "金属は銅である。膜厚は１．５μｍ以上１２μｍ以下である。"
+    let whole = "【発明を実施するための形態】\n金属としては、例えば、銅及びチタンが挙げられる。\n$example"
+    let value = "１．５μｍ以上１２μｍ以下"
+    check_steps(text, "|１．５μｍ", "１．５¦${value}¦膜厚は$value¦${line}¦${example}¦${whole}¦${text}")?
+    check_steps(text, "１．|５μｍ", "１．５¦${value}¦膜厚は$value¦${line}¦${example}¦${whole}¦${text}")?
+    check_steps(text, "μ|ｍ以下", "¦${value}¦膜厚は$value¦${line}¦${example}¦${whole}¦${text}")?
+    check_steps(text, "金属は|銅", "¦銅¦${line}¦${example}¦${whole}¦${text}")?
+    let list = "金属としては、例えば、銅及びチタンが挙げられる"
+    check_steps(text, "|チタン", "¦チタン¦${list}¦$list。¦${whole}¦${text}")?
+}
+
+test "external and missing citations, notes and blank lines still expand" {
+    let two = "【請求項２】特許文献１の請求項９の枠と、請求項８の灯。"
+    let notes = "# 注\n　// 請求項１"
+    let text = "【請求項１】（削除）\n$two // 確認\n\n$notes\n"
+    check_steps(text, "請求項|９", "９¦${two}¦${text}")?
+    check_steps(text, "請求項|８", "８¦請求項８¦${two}¦${text}")?
+    check_steps(text, "確|認", "¦$two // 確認¦${text}")?
+    check_steps(text, "// |請求項１", "¦// 請求項１¦${notes}¦${text}")?
+    let empty = heme.TestClient.new(move server()?)?
+    empty.open("untitled:blank", JP_LANGUAGE, "")?
+    let zero = heme.Position { line: 0, character: 0 }
+    let items = empty.selection_range("untitled:blank", [zero])?.get()?
+    assert items[0].range == heme.Range { start: zero, end: zero } && items[0].parents.is_empty()
+    empty.shutdown()?
+}
+
+test "several carets keep their order and duplicates, and a caret inside a scalar is refused" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:many"
+    c.open(uri, JP_LANGUAGE, "【請求項１】💧。\n【請求項２】請求項１の灯。")?
+    let last = c.find(uri, "請求項１の")?.start
+    last.character += 3
+    let first = heme.Position { line: 0, character: 4 }
+    let items = c.selection_range(uri, [last, first, last])?.get()?
+    assert items.len() == 3 && items[0] == items[2]
+    assert items[0].range.start == last && items[1].range.start == first
+    let half = heme.Position { line: 0, character: 7 }
+    assert (try c.selection_range(uri, [half])) is .Err(.Rejected { code, .. }) && code == -32602
+    c.close(uri)?
+    assert c.selection_range(uri, [first])?.is_none()
+    c.shutdown()?
+}

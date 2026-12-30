@@ -1,0 +1,51 @@
+namespace jppatentls
+
+// Select exactly what Find All References lists with its declarations,
+// marking defining base ranges and 例えば listings as Write and uses as Read.
+priv fn measure_highlights(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<Vec<heme.DocumentHighlight>> from {} {
+    let index = measure_at(entries, pos)?
+    let field = entries[index].field
+    let result: Vec<heme.DocumentHighlight> = []
+    for item in entries {
+        if item.field != field { continue }
+        let kind: heme.DocumentHighlightKind = if item.role == .Description && item.tier == 0 { .Write } else { .Read }
+        result.push(heme.DocumentHighlight { range: item.range, kind: .Some(kind) })
+    }
+    .Some(move result)
+}
+
+priv fn illustration_highlights(data: Illustrations, pos: heme.Position) -> Option<Vec<heme.DocumentHighlight>> from {} {
+    let pick = ill_pick(data, pos, true)?
+    let result: Vec<heme.DocumentHighlight> = []
+    for site in data.sites {
+        for i in pick.first..pick.after {
+            if ill_same(data.sites[i], site) {
+                let kind: heme.DocumentHighlightKind = if site.scope.label.is_empty() { .Write } else { .Read }
+                result.push(heme.DocumentHighlight { range: site.range, kind: .Some(kind) })
+                break
+            }
+        }
+    }
+    .Some(move result)
+}
+
+priv fn highlights(mut session: Session, ctx: heme.Context, pos: heme.Position, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.DocumentHighlight>> {
+    let doc = ctx.document
+    let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Empty }
+    if measure_highlights(draft.measures, pos) is .Some(items) { return .Value(move items) }
+    if illustration_highlights(draft.examples, pos) is .Some(items) { return .Value(move items) }
+    let .Some(mark) = target(draft, pos) else { return .Empty }
+    let result: Vec<heme.DocumentHighlight> = []
+    for claim in draft.claims {
+        if claim.heading.id == mark.id {
+            result.push(heme.DocumentHighlight { range: claim.heading.range, kind: .Some(.Write) })
+        }
+    }
+    for link in draft.links {
+        if mention(link, mark.id) is .Some(range) {
+            result.push(heme.DocumentHighlight { range, kind: .Some(.Read) })
+        }
+    }
+    .Value(result)
+}

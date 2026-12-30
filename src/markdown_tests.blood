@@ -1,0 +1,117 @@
+namespace jppatentls
+
+test "escape_markdown neutralizes metacharacters, HTML, entities, autolinks, indentation, ordered lists and line breaks" {
+    assert escape_markdown("[click](https://example.com)") == "\\[click\\]\\(https&#58;//example.com\\)"
+    assert escape_markdown("https://example.com") == "https&#58;//example.com"
+    assert escape_markdown("http://a.com/?a=1&b=2") == "http&#58;//a.com/?a\\=1\\&b\\=2"
+    assert escape_markdown("www.example.com/a_b") == "www&#46;example.com/a\\_b"
+    assert escape_markdown("WWW.Example.Com") == "WWW&#46;Example.Com"
+    assert escape_markdown("a_b@example.com") == "a\\_b&#64;example.com"
+    assert escape_markdown("mailto:a@example.com") == "mailto:a&#64;example.com"
+    assert escape_markdown("12:30 3.14 e.g.") == "12:30 3.14 e.g."
+    assert escape_markdown("<img src=x onerror=1> &amp;") == "\\<img src\\=x onerror\\=1\\> \\&amp;"
+    assert escape_markdown("**bold** _em_ `code` ~~del~~ | cell") == "\\*\\*bold\\*\\* \\_em\\_ \\`code\\` \\~\\~del\\~\\~ \\| cell"
+    assert escape_markdown("1. first\n# heading\r\n- item") == "1\\. first \\# heading  \\- item"
+    assert escape_markdown("  1. first") == "1\\. first"
+    assert escape_markdown("\t1. tabbed") == "1\\. tabbed"
+    assert escape_markdown("    *code*") == "\\*code\\*"
+    assert escape_markdown("\n\n    https://example.com") == "https&#58;//example.com"
+    assert escape_markdown("   \t ") == ""
+    assert escape_markdown("１８０００ｎｍ　18 μm　傾斜板。") == "１８０００ｎｍ　18 μm　傾斜板。"
+}
+
+test "hover serves escaped Markdown when preferred and preserves plain text otherwise" {
+    let text = "【書類名】明細書\n【０００７】\n　金属としては、例えば、A-1及び銅が挙げられる。\n　膜厚は１０μｍ以上３０μｍ未満である。\n【実施例１】\n　金属はA-1である。膜厚は１８０００ｎｍである。\n【書類名】特許請求の範囲\n【請求項１】1. [注意](https://example.com)と<script>*板*</script>を備える装置。\n【請求項２】請求項１に記載の装置。\n【請求項３】請求項１～９の装置。\n"
+    for prefer_markdown in [false, true] {
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile: .Modern, prefer_markdown })?
+        let uri = "untitled:hover.jppat"
+        c.open(uri, JP_LANGUAGE, text)?
+        let kind = if prefer_markdown { "markdown" } else { "plaintext" }
+        // Claim hover with untrusted Markdown metacharacters in excerpt.
+        let cite = c.find(uri, "請求項１に記載")?.start
+        cite.character += 3
+        let claim_hover = c.hover(uri, cite)?.get()?
+        assert claim_hover.contents.kind == kind
+        if prefer_markdown {
+            assert claim_hover.contents.value.contains("**請求項１**")
+            assert claim_hover.contents.value.contains("1\\. \\[注意\\]\\(https&#58;//example.com\\)")
+            assert claim_hover.contents.value.contains("\\<script\\>\\*板\\*\\</script\\>")
+            assert !claim_hover.contents.value.contains("[注意](") && !claim_hover.contents.value.contains("<script>") && !claim_hover.contents.value.contains("https://")
+        } else {
+            assert claim_hover.contents.value.contains("請求項１　8行目　引用2件")
+            assert claim_hover.contents.value.contains("[注意](https://example.com)")
+        }
+        // Missing endpoint hover (not suppressed when warning is on interior claim 4).
+        let nine = c.find(uri, "９の装置")?.start
+        let missing = c.hover(uri, nine)?.get()?
+        assert missing.contents.kind == kind
+        assert missing.contents.value.contains(if prefer_markdown { "**請求項９**" } else { "請求項９" })
+        // Measurement hover.
+        let nm = c.find(uri, "１８０００ｎｍ")?.start
+        let measure = c.hover(uri, nm)?.get()?
+        assert measure.contents.kind == kind
+        assert measure.contents.value.contains("18 μm") && measure.contents.value.contains("範囲内")
+        if prefer_markdown { assert measure.contents.value.contains("**膜厚**") && measure.contents.value.contains("- **基本範囲**") }
+        // Material hover with hyphenated name escaped in Markdown.
+        let mat = c.find(uri, "A-1及び")?.start
+        let material = c.hover(uri, mat)?.get()?
+        assert material.contents.kind == kind
+        if prefer_markdown {
+            assert material.contents.value.contains("**金属の例示**「A\\-1」")
+        } else {
+            assert material.contents.value.contains("金属の例示「A-1」")
+        }
+        c.shutdown()?
+    }
+}
+
+test "definition returns LocationLinks on Modern and falls back to Locations on Minimal and Standard" {
+    let text = "【書類名】明細書\n【０００７】\n　金属としては、例えば、銅及びチタンが挙げられる。\n　膜厚は１０μｍ以上３０μｍ未満である。\n【実施例１】\n　金属は銅である。膜厚は１８０００ｎｍである。\n【書類名】特許請求の範囲\n【請求項１】\n　傾斜板と受け皿を備える装置。\n【請求項２】請求項１に記載の装置。\n"
+    for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { profile })?
+        let uri = "untitled:links.jppat"
+        c.open(uri, JP_LANGUAGE, text)?
+        let claim1_head = c.find(uri, "【請求項１】")?
+        let claim1_block = heme.Range {
+            start: claim1_head.start
+            end: c.find(uri, "傾斜板と受け皿を備える装置。")?.end
+        }
+        let claim1_num = heme.Range {
+            start: heme.Position { line: claim1_head.start.line, character: claim1_head.start.character + 4 }
+            end: heme.Position { line: claim1_head.start.line, character: claim1_head.start.character + 5 }
+        }
+        let cite = c.find(uri, "請求項１に記載")?
+        let cite_num = heme.Range { start: heme.Position { line: cite.start.line, character: cite.start.character + 3 },
+            end: heme.Position { line: cite.start.line, character: cite.start.character + 4 } }
+        let base_stmt = c.find(uri, "膜厚は１０μｍ以上３０μｍ未満")?
+        let base_val = c.find(uri, "１０μｍ以上３０μｍ未満")?
+        let nm = c.find(uri, "１８０００ｎｍ")?
+        let list_stmt = c.find(uri, "金属としては、例えば、銅及びチタンが挙げられる")?
+        let list_cu = c.find(uri, "銅及び")?
+        let list_cu_span = heme.Range { start: list_cu.start, end: heme.Position { line: list_cu.start.line, character: list_cu.start.character + 1 } }
+        let ex_stmt = c.find(uri, "金属は銅である")?
+        let ex_cu = c.find(uri, "銅である")?
+        let ex_cu_span = heme.Range { start: ex_cu.start, end: heme.Position { line: ex_cu.start.line, character: ex_cu.start.character + 1 } }
+
+        let claim_def = c.definition(uri, cite_num.start)?.get()?
+        let measure_def = c.definition(uri, nm.start)?.get()?
+        let mat_fwd = c.definition(uri, list_cu_span.start)?.get()?
+        let mat_back = c.definition(uri, ex_cu_span.start)?.get()?
+        if profile is .Modern {
+            assert claim_def is .Links(cl) && cl.len() == 1 && cl[0].origin_selection_range == .Some(cite_num) &&
+                cl[0].target_range == claim1_block && cl[0].target_selection_range == claim1_num
+            assert measure_def is .Links(ml) && ml.len() == 1 && ml[0].origin_selection_range == .Some(nm) &&
+                ml[0].target_range == base_stmt && ml[0].target_selection_range == base_val
+            assert mat_fwd is .Links(mf) && mf.len() == 1 && mf[0].origin_selection_range == .Some(list_cu_span) &&
+                mf[0].target_range == ex_stmt && mf[0].target_selection_range == ex_cu_span
+            assert mat_back is .Links(mb) && mb.len() == 1 && mb[0].origin_selection_range == .Some(ex_cu_span) &&
+                mb[0].target_range == list_stmt && mb[0].target_selection_range == list_cu_span
+        } else {
+            assert claim_def is .Locations(cl) && cl.len() == 1 && cl[0].range == claim1_num
+            assert measure_def is .Locations(ml) && ml.len() == 1 && ml[0].range == base_val
+            assert mat_fwd is .Locations(mf) && mf.len() == 1 && mf[0].range == ex_cu_span
+            assert mat_back is .Locations(mb) && mb.len() == 1 && mb[0].range == list_cu_span
+        }
+        c.shutdown()?
+    }
+}

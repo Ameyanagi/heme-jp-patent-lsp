@@ -39,8 +39,8 @@ priv fn measure_at(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<u64
     previous
 }
 
-priv fn point_summary(bounds: MeasureRange, quantity: Quantity) -> str {
-    let state = match classify_quantity(bounds, quantity) {
+priv fn relation_text(relation: Relation) -> str {
+    match relation {
         .Below => "範囲外（下限未満）",
         .Above => "範囲外（上限超過）",
         .Inside => "範囲内",
@@ -50,6 +50,10 @@ priv fn point_summary(bounds: MeasureRange, quantity: Quantity) -> str {
         .Incompatible => "単位が異なるため比較せず",
         .Reversed => "範囲の上下限を要確認",
     }
+}
+
+priv fn point_summary(bounds: MeasureRange, quantity: Quantity) -> str {
+    let state = relation_text(classify_quantity(bounds, quantity))
     if in_range_unit(quantity, bounds) is .Some(converted) { return "＝ $converted　$state" }
     state
 }
@@ -59,6 +63,7 @@ priv fn measure_hover(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<
     let focus = entries[index]
     let name = if focus.tier == 0 { focus.source.clone() } else { tier_name(focus.tier) }
     let text = "${focus.field}　$name　${focus.raw}　（${focus.range.start.line + 1}行）"
+    let markdown = "**${escape_markdown(focus.field)}**　${escape_markdown(name)}　${escape_markdown(focus.raw)}（${focus.range.start.line + 1}行）"
     // Keep actual examples and comparisons above the fold in a short hover.
     // The second pass adds neighboring tiers and claim language in source order.
     let rows: u64 = 0
@@ -70,6 +75,7 @@ priv fn measure_hover(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<
             if (item.value is .Point) != points || item.field != focus.field { continue }
             if rows == 16 {
                 text.push("\nほかの記載は「参照を検索」で確認できます。")
+                markdown.push("\n- ほかの記載は「参照を検索」で確認できます。")
                 rows += 1
                 break
             }
@@ -81,32 +87,58 @@ priv fn measure_hover(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<
                 comparison = point_summary(bounds, point)
             }
             text.push("\n$caption　${item.raw}")
-            if !comparison.is_empty() { text.push("　$comparison") }
+            if rows == 0 { markdown.push("\n") }
+            markdown.push("\n- **${escape_markdown(caption)}**　${escape_markdown(item.raw)}")
+            if !comparison.is_empty() {
+                text.push("　$comparison")
+                markdown.push("　${escape_markdown(comparison)}")
+            }
             text.push("　（${item.range.start.line + 1}行）")
+            markdown.push("（${item.range.start.line + 1}行）")
             rows += 1
         }
         if rows > 16 { break }
     }
     text.push("\n\n同じ項目名の記載を比較。測定条件は原文で確認してください。")
-    .Some(heme.Hover { text, range: .Some(focus.hit) })
+    markdown.push("\n\n---\n\n同じ項目名の記載を比較。測定条件は原文で確認してください。")
+    .Some(heme.Hover { text, markdown: .Some(move markdown), range: .Some(focus.hit) })
 }
 
-priv fn measure_locations(entries: Vec<MeasureEntry>, doc: heme.Document, pos: heme.Position,
-    definitions: bool, include: bool) -> Option<Vec<heme.Location>> from {} {
+priv fn measure_link(doc: heme.Document, origin: heme.Range, target: MeasureEntry) -> heme.LocationLink from {} {
+    let link = doc.location_link(target.hit, target.range)
+    link.origin_selection_range = .Some(origin)
+    link
+}
+
+priv fn measure_definitions(entries: Vec<MeasureEntry>, doc: heme.Document, pos: heme.Position)
+    -> Option<Vec<heme.LocationLink>> from {} {
     let index = measure_at(entries, pos)?
     let focus = entries[index]
-    if definitions && focus.parent is .Some(outer) {
-        return .Some([doc.location(entries[outer].range)])
+    let origin = if focus.range.touches(pos) { focus.range } else { focus.hit }
+    if focus.parent is .Some(outer) {
+        return .Some([measure_link(doc, origin, entries[outer])])
     }
+    let targets: Vec<heme.LocationLink> = []
+    for i in 0..entries.len() {
+        if i == index { continue }
+        let item = entries[i]
+        if item.field != focus.field { continue }
+        if focus.role == .Description {
+            if !(item.value is .Point) { continue }
+        } else if item.role != .Description || item.tier != 0 { continue }
+        targets.push(measure_link(doc, origin, item))
+    }
+    .Some(move targets)
+}
+
+priv fn measure_references(entries: Vec<MeasureEntry>, doc: heme.Document, pos: heme.Position,
+    include: bool) -> Option<Vec<heme.Location>> from {} {
+    let index = measure_at(entries, pos)?
+    let focus = entries[index]
     let targets: Vec<heme.Location> = []
     for i in 0..entries.len() {
         let item = entries[i]
         if item.field != focus.field || (!include && i == index) { continue }
-        if definitions {
-            if focus.role == .Description {
-                if !(item.value is .Point) { continue }
-            } else if item.role != .Description || item.tier != 0 { continue }
-        }
         targets.push(doc.location(item.range))
     }
     .Some(move targets)

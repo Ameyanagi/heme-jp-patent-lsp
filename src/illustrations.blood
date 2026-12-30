@@ -8,6 +8,7 @@ priv struct IllSite {
     category: str
     value: str
     range: heme.Range
+    statement: heme.Range
     scope: IllScope = IllScope {}
 }
 
@@ -179,13 +180,14 @@ priv fn ill_listing(mut data: Illustrations, s: IllSentence, enc: heme.Encoding,
         if at == after { return }
     }
     let first = data.sites.len()
+    let whole = ill_range(s, enc, 0, text.len())
     for pair in values {
         data.sites.push(IllSite {
             category: text[..category].clone(), value: text[pair.0..pair.1].clone()
-            range: ill_range(s, enc, pair.0, pair.1)
+            range: ill_range(s, enc, pair.0, pair.1), statement: whole
         })
     }
-    data.groups.push(IllGroup { range: ill_range(s, enc, 0, text.len()), first, after: data.sites.len() })
+    data.groups.push(IllGroup { range: whole, first, after: data.sites.len() })
 }
 
 priv fn ill_statement(mut data: Illustrations, reader: IllReader, enc: heme.Encoding) {
@@ -215,7 +217,7 @@ priv fn ill_statement(mut data: Illustrations, reader: IllReader, enc: heme.Enco
         tail != "を使用した" && tail != "を採用した" { return }
     data.sites.push(IllSite {
         category: text[..category].clone(), value: text[at..end].clone()
-        range: ill_range(s, enc, at, end)
+        range: ill_range(s, enc, at, end), statement: ill_range(s, enc, 0, text.len())
         scope: IllScope { label: reader.scope.label.clone(), comparison: reader.scope.comparison }
     })
 }
@@ -285,11 +287,16 @@ priv fn ill_same(a: IllSite, b: IllSite) -> bool {
     a.category == b.category && a.value == b.value
 }
 
-priv fn ill_first(data: Illustrations, selected: IllSite) -> Option<heme.Range> {
-    for site in data.sites {
-        if site.scope.label.is_empty() && ill_same(site, selected) { return .Some(site.range) }
+priv fn ill_first_index(data: Illustrations, selected: IllSite) -> Option<u64> {
+    for i in 0..data.sites.len() {
+        let site = data.sites[i]
+        if site.scope.label.is_empty() && ill_same(site, selected) { return .Some(i) }
     }
     .None
+}
+
+priv fn ill_first(data: Illustrations, selected: IllSite) -> Option<heme.Range> {
+    .Some(data.sites[ill_first_index(data, selected)?].range)
 }
 
 priv fn ill_pick(data: Illustrations, pos: heme.Position, caret: bool) -> Option<IllGroup> {
@@ -333,20 +340,28 @@ priv fn illustration_hover(data: Illustrations, pos: heme.Position) -> Option<he
     let pick = ill_pick(data, pos, false)?
     let first = data.sites[pick.first]
     let text = ""
+    let markdown = ""
     if first.range != pick.range {
         text = "${first.category}の例示（${pick.after - pick.first}項目）"
+        markdown = "**${escape_markdown(first.category)}の例示**（${pick.after - pick.first}項目）\n"
         for i in pick.first..pick.after {
             let site = data.sites[i]
-            text.push("\n${site.value}　${ill_summary(data, site)}")
+            let summary = ill_summary(data, site)
+            text.push("\n${site.value}　$summary")
+            markdown.push("\n- **${escape_markdown(site.value)}**　${escape_markdown(summary)}")
         }
     } else if first.scope.label.is_empty() {
-        text = "${first.category}の例示「${first.value}」\n${ill_summary(data, first)}"
+        let summary = ill_summary(data, first)
+        text = "${first.category}の例示「${first.value}」\n$summary"
+        markdown = "**${escape_markdown(first.category)}の例示**「${escape_markdown(first.value)}」\n\n${escape_markdown(summary)}"
     } else {
         let source = ill_first(data, first)?
         text = "${first.scope.label}　${first.category}「${first.value}」\n最初の例示は${source.start.line + 1}行目です。"
+        markdown = "**${escape_markdown(first.scope.label)}**　${escape_markdown(first.category)}「${escape_markdown(first.value)}」\n\n最初の例示は${source.start.line + 1}行目です。"
     }
     text.push("\nこの草稿で項目名と語句が一致した明示的な記載に限ります。")
-    .Some(heme.Hover { text: move text, range: .Some(pick.range) })
+    markdown.push("\n\n---\n\nこの草稿で項目名と語句が一致した明示的な記載に限ります。")
+    .Some(heme.Hover { text: move text, markdown: .Some(move markdown), range: .Some(pick.range) })
 }
 
 priv fn ill_locations(data: Illustrations, doc: heme.Document, pick: IllGroup, include: bool) -> Vec<heme.Location> from {} {
@@ -369,9 +384,29 @@ priv fn illustration_links(data: Illustrations, doc: heme.Document, pos: heme.Po
     .Some(ill_locations(data, doc, pick, include))
 }
 
-priv fn illustration_definition(data: Illustrations, doc: heme.Document, pos: heme.Position) -> Option<Vec<heme.Location>> from {} {
+priv fn ill_location_link(doc: heme.Document, origin: heme.Range, site: IllSite) -> heme.LocationLink from {} {
+    let link = doc.location_link(site.statement, site.range)
+    link.origin_selection_range = .Some(origin)
+    link
+}
+
+priv fn illustration_definition(data: Illustrations, doc: heme.Document, pos: heme.Position)
+    -> Option<Vec<heme.LocationLink>> from {} {
     let pick = ill_pick(data, pos, true)?
     let first = data.sites[pick.first]
-    if !first.scope.label.is_empty() { return .Some([doc.location(ill_first(data, first)?)]) }
-    .Some(ill_locations(data, doc, pick, false))
+    if !first.scope.label.is_empty() {
+        let source = data.sites[ill_first_index(data, first)?]
+        return .Some([ill_location_link(doc, pick.range, source)])
+    }
+    let result: Vec<heme.LocationLink> = []
+    for site in data.sites {
+        if site.scope.label.is_empty() { continue }
+        for i in pick.first..pick.after {
+            if ill_same(data.sites[i], site) {
+                result.push(ill_location_link(doc, pick.range, site))
+                break
+            }
+        }
+    }
+    .Some(move result)
 }

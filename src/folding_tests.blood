@@ -1,0 +1,87 @@
+namespace jppatentls
+
+@derive(Copy, std.Json)
+priv struct FoldCaps {
+    @std.Json(rename: "lineFoldingOnly") lines: bool
+    @std.Json(rename: "rangeLimit", omit_empty: true) limit: Option<u64> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct FoldPatch { @std.Json(rename: "foldingRange") folding: FoldCaps }
+
+priv fn fold_client(lines: bool, limit: Option<u64>) -> heme.TestClient<Session> fails { heme.TestError, heme.RegistrationError } {
+    let options = heme.TestOptions { profile: .Modern }
+    options.patch_capability_group(.TextDocument, FoldPatch { folding: FoldCaps { lines, limit } })?
+    heme.TestClient.with_options(move server()?, move options)?
+}
+
+priv fn fold_list(folds: Vec<heme.FoldingRange>) -> str {
+    let out = ""
+    for item in folds {
+        let end = if item.end_character is .Some(column) { ":$column" } else { "" }
+        let kind = if item.kind is .Some(name) { "#${name.name()}" } else { "" }
+        out.push("${item.start_line}-${item.end_line}$end$kind ")
+    }
+    out
+}
+
+priv const FOLD_DRAFT: str = "# 架空の草稿\n# 出願書類ではない\n【書類名】明細書\n【発明の詳細な説明】\n【技術分野】\n　💧板。\n【実施例１】\n　板。\n【比較例１】\n　板。\n【書類名】特許請求の範囲\n【請求項１】\n　板。\n\n【請求項２】請求項１の板。\n【請求項３】\n　（削除）\n// 注\n// 続き\n【書類名】要約書\n【要約】\n　板。\n"
+
+test "sections, examples, claims and notes fold in every profile and encoding" {
+    for encoding in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding, profile })?
+            assert c.capabilities().folding_range == .Some(true)
+            c.open("untitled:folds", JP_LANGUAGE, FOLD_DRAFT)?
+            let shown = fold_list(c.folding_range("untitled:folds")?.get()?)
+            assert shown == "2-9 3-9 4-5 10-16 19-21 20-21 11-12 15-16 6-7 8-9 0-1#comment 17-18#comment "
+            c.shutdown()?
+        }
+    }
+}
+
+test "an editor limit keeps principal sections and claims ahead of examples and notes" {
+    let c = fold_client(true, .Some(8))?
+    c.open("untitled:limit", JP_LANGUAGE, FOLD_DRAFT)?
+    assert fold_list(c.folding_range("untitled:limit")?.get()?) == "2-9 3-9 4-5 10-16 19-21 20-21 11-12 15-16 "
+    c.shutdown()?
+}
+
+test "a line-based fold never hides the heading of the next claim" {
+    let text = "【請求項１】灯で、\n　明るい。\n　終わり。【請求項２】台で、\n　💧。【請求項３】枠。"
+    for (lines, expected) in [(true, "0-1 "), (false, "0-2:5 2-3:4 ")] {
+        let c = fold_client(lines, .None)?
+        c.open("untitled:shared", JP_LANGUAGE, text)?
+        assert fold_list(c.folding_range("untitled:shared")?.get()?) == expected
+        c.shutdown()?
+    }
+    let mixed = "【技術分野】\n　板。\n　続き。【請求項１】灯。"
+    for (lines, expected) in [(true, "0-1 "), (false, "0-2:4 ")] {
+        let c = fold_client(lines, .None)?
+        c.open("untitled:section-shared", JP_LANGUAGE, mixed)?
+        assert fold_list(c.folding_range("untitled:section-shared")?.get()?) == expected
+        c.shutdown()?
+    }
+    let next_doc = "【書類名】明細書\n【技術分野】\n　板。\n【発明の名称】【書類名】特許請求の範囲\n【請求項１】灯。"
+    for (lines, expected) in [(true, "0-2 1-2 3-4 "), (false, "0-3:7 1-2 3-4 ")] {
+        let c = fold_client(lines, .None)?
+        c.open("untitled:doc-shared", JP_LANGUAGE, next_doc)?
+        assert fold_list(c.folding_range("untitled:doc-shared")?.get()?) == expected
+        c.shutdown()?
+    }
+}
+
+test "folds follow edits, duplicate headings and an unfinished heading, and end with the document" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:edits"
+    c.open(uri, JP_LANGUAGE, "【請求項１】\n　灯。\n【請求項１】\n　台。")?
+    assert fold_list(c.folding_range(uri)?.get()?) == "0-1 2-3 "
+    let heading = c.find_nth(uri, "【請求項１】", 1)?
+    c.change(uri, move [heme.TextEdit { range: heading, new_text: "\n【請求項" }])?
+    assert fold_list(c.folding_range(uri)?.get()?) == "0-1 "
+    c.replace(uri, "請求項のない文章。\n二行目。")?
+    assert c.folding_range(uri)?.get()?.is_empty()
+    c.close(uri)?
+    assert c.folding_range(uri)?.is_none()
+    c.shutdown()?
+}

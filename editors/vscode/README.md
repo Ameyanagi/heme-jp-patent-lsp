@@ -11,7 +11,7 @@ to avoid duplicate providers and warnings.
 
 Choose **Heme JP Patent: Open Specification Example** in the Command Palette. The unsaved copy opens at `さらに好ましくは`. The example compares designs for a condensation collector with a detachable inspection strip. All values are fictional. No prototypes or measurements are reported.
 
-1. Hover over `さらに好ましくは`. Compare the stated examples with the 17 to 20 μm interval. Example 2 uses `１８０００ｎｍ` (18 μm). The comparison example is outside the interval. This alone raises no warning.
+1. Hover over `さらに好ましくは`. Compare the stated examples with the 17 to 20 μm interval. Example 2 uses `１８０００ｎｍ` (18 μm), which also displays an inline `= 18 μm` unit-conversion hint linking back to the base range. The comparison example is outside the interval. This alone raises no warning.
 2. Change the previous `２２μｍ以下` to `１９μｍ以下`. Only the inner `１７μｍ以上２０μｍ以下` is underlined. The warning points back to the preceding interval. Undo to clear it. There is no automatic numerical fix.
 3. Hover over `例えば` in paragraph 0007. Choose `銅` and press **F12** to see two examples and one comparison. From an example, **F12** returns to the listing. Titanium is listed without a matching statement.
 4. Replace `さらに好ましくは` with `さらに好` and choose the suggested wording. The existing `１７μｍ` remains intact. To request suggestions manually use **Trigger Suggest**. A short prefix such as `例え` also works before an existing Japanese comma.
@@ -20,7 +20,7 @@ Choose **Heme JP Patent: Open Specification Example** in the Command Palette. Th
 
 コマンドパレットで **Heme JP Patent: 明細書のサンプルを開く** を選びます。架空の「検査片を備えた結露水回収板」を題材にしています。寸法は説明用の設計値で、実験データではありません。
 
-- **範囲を見比べる**　段落【００１０】の「さらに好ましくは」にマウスを置きます。１７～２０ μm の範囲に対して、実施例２の「１８０００ｎｍ」が「18 μm」として表示されます。冒頭の「３０μｍ未満」に戻ると、比較例１の３０ μm が上限を含まないため範囲外だと分かります。
+- **範囲を見比べる**　段落【００１０】の「さらに好ましくは」にマウスを置きます。１７～２０ μm の範囲に対して、実施例２の「１８０００ｎｍ」が「18 μm」として表示されます。実施例２の「１８０００ｎｍ」の右には基本範囲の単位に換算したインレイヒント（`= 18 μm`）も表示され、クリックすると基本範囲へ移動できます。冒頭の「３０μｍ未満」に戻ると、比較例１の３０ μm が上限を含まないため範囲外だと分かります。
 - **修正の影響を確認する**　「より好ましくは」の上限「２２」だけを「１９」に変更します。続く「１７μｍ以上２０μｍ以下」の警告を開くと、比較した箇所に移動できます。元に戻すと警告は消えます。
 - **例示をたどる**　段落【０００７】の「例えば」にマウスを置くと、銅、アルミニウム、チタンの記載先が分かります。「銅」で **F12** を押して実施例と比較例を確認し、実施例の「銅」で **F12** を押して戻ります。**Shift+F12** で参照先も一覧できます。
 - **定型文を補完する**　「さらに好ましくは」の部分を「さらに好」と打ち直し、候補を **Tab** で確定します。後ろの数値や読点は残ります。ほかに「例え」「本実施」「以下」などの書き出しや、見出しの「【発」も試せます。IME の確定後に候補が出ない場合は、コマンドパレットから **候補をトリガー** を実行します。
@@ -47,6 +47,9 @@ Choose **Heme JP Patent: Open Specification Example** in the Command Palette. Th
 を選ぶと、数字だけが変わり、警告が消えます。**F12** で引用先に移動できます。
 **Ctrl+Z** を１回押すと、元の文章と警告が戻ります。
 
+請求項の番号で **Shift+Alt+H** を押すと、同じ草稿内の従属関係をツリーで表示します。
+請求項や明細書の見出しは折りたためます。
+
 「請求項」と入力すると、先行する請求項の番号を補完できます。候補が表示されないときは
 **Ctrl+Space** を押してください。「特許文献１の請求項９」などの外部引用や、
 「（取り消し）」「〔削除〕」などの表示がある請求項は補完の対象から外れます。
@@ -66,6 +69,14 @@ Hover over a number for the heading's line, excerpt and reference count.
 Type `請求項` to see earlier numbers. If needed, press **Ctrl+Space**.
 Both ASCII and full-width digits work. Draft messages and edit titles are
 in Japanese.
+
+**Show Call Hierarchy** (**Shift+Alt+H**) on a claim number lists the claims of
+the same draft that cite it, or the claims it cites. Claims, specification
+sections, examples and note blocks fold. **Expand Selection** grows from a number
+to its citation or measurement, line, claim or section, and draft. When a stated
+example or comparison measurement uses a different compatible length unit from
+its governing base range, an inline unit-conversion hint appears beside the
+value with a clickable link to the base range.
 
 Quick Fixes can offer up to four earlier headings for a single missing number.
 They preserve its digit width and leave the choice to you. Ambiguous headings,

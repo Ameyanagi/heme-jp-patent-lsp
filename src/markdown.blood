@@ -1,0 +1,58 @@
+namespace jppatentls
+
+priv fn is_ascii_w(b: u8) -> bool { b == 'w' || b == 'W' }
+
+// Escape untrusted draft text so Markdown metacharacters, HTML tags,
+// entities, GFM autolinks, line breaks, leading indentation and
+// ordered-list markers never alter rendering.
+priv fn escape_markdown(s: str) -> str {
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == ' ' || b == '\t' || b == '\r' || b == '\n' { i += 1 } else { break }
+    }
+    let out = ""
+    let leading_digits = true
+    let saw_digit = false
+    while i < s.len() {
+        let ch = std.text.decode_char(s, i)
+        let c = ch.c
+        if c == '\r' || c == '\n' {
+            out.push(" ")
+            leading_digits = false
+            i += ch.len
+            continue
+        }
+        if leading_digits && c >= '0' && c <= '9' {
+            saw_digit = true
+            out.push_char(c)
+            i += ch.len
+            continue
+        }
+        if leading_digits && saw_digit && c == '.' {
+            out.push("\\.")
+            leading_digits = false
+            i += ch.len
+            continue
+        }
+        leading_digits = false
+        if c == ':' && s.matches_at(i, "://") {
+            out.push("&#58;")
+        } else if c == '.' && i >= 3 && is_ascii_w(s.byte(i - 3)) && is_ascii_w(s.byte(i - 2)) && is_ascii_w(s.byte(i - 1)) {
+            out.push("&#46;")
+        } else if c == '@' {
+            out.push("&#64;")
+        } else {
+            match c {
+                '\\' | '`' | '*' | '_' | '~' | '[' | ']' | '(' | ')' | '<' | '>' |
+                '#' | '+' | '-' | '!' | '|' | '&' | '{' | '}' | '=' | '^' => {
+                    out.push("\\")
+                    out.push_char(c)
+                },
+                _ => out.push_char(c),
+            }
+        }
+        i += ch.len
+    }
+    out
+}

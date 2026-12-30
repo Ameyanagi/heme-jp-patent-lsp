@@ -4,7 +4,7 @@ priv const COATING: str = "【書類名】明細書\n【００１０】\n　膜�
 
 test "preference chains show comparable examples and lead back to exact source ranges" {
     for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
-        let c = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
         let uri = "untitled:coat.jppat"
         c.open(uri, JP_LANGUAGE, COATING)?
         assert c.diagnostics(uri).get()?.diagnostics.is_empty()
@@ -32,7 +32,7 @@ test "preference chains show comparable examples and lead back to exact source r
 
 test "an edit of one intermediate preference checks the next range and clears on undo" {
     let uri = "file:///test.jppat"
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     c.open(uri, JP_LANGUAGE, COATING)?
     let doc = c.workspace().documents.get(uri).get()?
     let a = COATING.find("２２μｍ")?
@@ -55,7 +55,7 @@ test "an edit of one intermediate preference checks the next range and clears on
 }
 
 test "unrelated numbers and new subjects do not create a preference conflict" {
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     let uri = "untitled:other"
     c.open(uri, JP_LANGUAGE, "【書類名】明細書")?
     for fragment in [
@@ -109,7 +109,7 @@ test "range wording with no named parameter does not attach to the prior paragra
 
 test "empty intervals produce one precise warning and no manufactured repair" {
     let uri = "untitled:equal.jppat"
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     c.open(uri, JP_LANGUAGE, "【書類名】明細書\n温度は１０℃以上１０℃未満である。")?
     let warnings = c.diagnostics(uri).get()?.diagnostics
     assert warnings.len() == 1 && warnings[0].code == .Some(.Text("empty-measure-range"))
@@ -155,7 +155,7 @@ test "measurement scoping requires numbered example headings and respects inline
 
 test "detailed description excerpts without a document label still check reversed ranges" {
     let uri = "untitled:detail.jppat"
-    let c = heme.TestClient.new(move server())?
+    let c = heme.TestClient.new(move server()?)?
     c.open(uri, JP_LANGUAGE, "【発明の詳細な説明】\n【００１０】\n膜厚は３０μｍ以上１０μｍ以下である。")?
     let warnings = c.diagnostics(uri).get()?.diagnostics
     assert warnings.len() == 1 && warnings[0].code == .Some(.Text("empty-measure-range"))

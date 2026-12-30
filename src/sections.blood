@@ -1,0 +1,218 @@
+namespace jppatentls
+
+// Extents of printed headings, for folding and selection only. Navigation
+// and warnings never depend on them, so an unusual layout stays harmless.
+@derive(Copy, Eq, Show)
+priv enum SectionKind {
+    // 【書類名】 with any other document name, or a bare 【明細書】 or 【図面】.
+    Filed, Sheet
+    Abstract, Claims, Digest, Detail, Summary, Major, Solution, Embodiment
+    Group, Minor, Case
+}
+
+@derive(Copy, Show)
+priv struct Passage { kind: SectionKind, rank: u64, range: heme.Range }
+
+@derive(Copy)
+priv enum Lead {
+    Body
+    Paragraph { next: u64 }
+    Title { kind: SectionKind, next: u64 }
+}
+
+// The form has a fixed set of principal headings. Any other heading is the
+// author's own and belongs to the principal section around it.
+priv fn title_kind(title: str) -> SectionKind {
+    match title {
+        "明細書" | "図面" => .Sheet,
+        "要約書" => .Abstract,
+        "要約" => .Digest,
+        "発明の詳細な説明" | "考案の詳細な説明" => .Detail,
+        "発明の概要" | "考案の概要" | "発明の開示" | "考案の開示" => .Summary,
+        "発明の名称" | "考案の名称" | "技術分野" | "背景技術" | "先行技術文献" | "図面の簡単な説明" |
+            "産業上の利用可能性" | "産業上の利用分野" | "従来の技術" | "符号の説明" | "受託番号" |
+            "配列表フリーテキスト" | "配列表" => .Major,
+        "発明が解決しようとする課題" | "考案が解決しようとする課題" | "課題を解決するための手段" |
+            "発明の効果" | "考案の効果" => .Solution,
+        "発明を実施するための形態" | "考案を実施するための形態" | "発明を実施するための最良の形態" |
+            "考案を実施するための最良の形態" | "発明の実施の形態" | "考案の実施の形態" => .Embodiment,
+        "実施例" | "比較例" => .Group,
+        _ => if numbered_example(title).is_some() { .Case } else { .Minor },
+    }
+}
+
+// Labels of a figure, formula, table or step stay inside their section.
+priv fn printed_item(title: str) -> bool {
+    for name in ["図", "表", "化", "数", "外", "ステップ"] {
+        if title.starts_with(name) && digit(title, spaces(title, name.len())).is_some() { return true }
+    }
+    false
+}
+
+priv fn square_lead(s: str, at: u64) -> Lead {
+    let head = spaces(s, at + "【".len())
+    if ill_paragraph(s, head) is .Some(next) { return .Paragraph(next) }
+    let .Ok(close) = try s.find_from("】", head) else { return .Body }
+    if close - head > 96 || s.matches_at(at, "【請求項") || jp_status(s[at..]) { return .Body }
+    let title: view str = s[head..head + trimmed_end(s[head..close])]
+    if title.is_empty() || title == "特許請求の範囲" || printed_item(title) { return .Body }
+    let next = spaces(s, close + "】".len())
+    if title != "書類名" { return .Title { kind: title_kind(title), next } }
+    let stop = next_inline_heading(s, next)
+    let name: view str = s[next..next + trimmed_end(s[next..stop])]
+    .Title { kind: if name == "要約書" { .Abstract } else { .Filed }, next: stop }
+}
+
+// （実施例１） counts only when it stands alone, as in the measurements.
+priv fn round_lead(s: str, at: u64) -> Lead {
+    let close = if s.matches_at(at, "（") { "）" } else { ")" }
+    let head = spaces(s, at + std.text.scalar_len(s.byte(at)))
+    let .Ok(end) = try s.find_from(close, head) else { return .Body }
+    let next = spaces(s, end + close.len())
+    if next != s.len() && !s.matches_at(next, "【") { return .Body }
+    if numbered_example(s[head..head + trimmed_end(s[head..end])]).is_none() { return .Body }
+    .Title { kind: .Case, next }
+}
+
+priv fn section_lead(s: str, at: u64) -> Lead {
+    if jp_section_body(s[at..]) is .Some(body) { return .Title { kind: .Claims, next: at + body } }
+    if s.matches_at(at, "【") { return square_lead(s, at) }
+    if s.matches_at(at, "（") || s.matches_at(at, "(") { return round_lead(s, at) }
+    .Body
+}
+
+priv struct SectionScan {
+    items: Vec<Passage> = []
+    open: Vec<u64> = []
+    // The end of the latest text, excluding notes and blank lines.
+    tail: heme.Position = heme.Position { line: 0, character: 0 }
+}
+
+priv fn SectionScan.inside(scan: SectionScan, kind: SectionKind) -> bool {
+    for i in scan.open { if scan.items[i].kind == kind { return true } }
+    false
+}
+
+priv fn SectionScan.close(mut scan: SectionScan) {
+    let .Ok(i) = try scan.open.pop() else { return }
+    if scan.items[i].range.start.at_or_before(scan.tail) { scan.items[i].range.end = scan.tail }
+}
+
+// The kind and rank of a heading in the sections open before it.
+priv fn SectionScan.place(scan: SectionScan, kind: SectionKind, labelled: bool) -> (SectionKind, u64) {
+    match kind {
+        .Filed | .Sheet | .Abstract => (kind, 0),
+        // Before 2003 the claims were a section of the specification.
+        .Claims => (kind, if scan.inside(.Filed) && !labelled { 1 } else { 0 }),
+        .Digest => (kind, if scan.inside(.Abstract) { 1 } else { 0 }),
+        .Detail => (kind, 1),
+        .Summary | .Major | .Embodiment => (kind, 2),
+        // Principal headings in older drafts. The current form lists the
+        // problem, its solution and the effect below 【発明の概要】.
+        .Solution => if scan.inside(.Summary) { (kind, 4) } else { (.Major, 2) },
+        .Group => (kind, 3),
+        .Case | .Minor => (kind, 4),
+    }
+}
+
+// A specification heading ends a claims section that has no document label.
+// An unfamiliar one may belong to the claims. Examples continue a section
+// on embodiments and stand beside any other principal section.
+priv fn ends_section(open: SectionKind, next: SectionKind) -> bool {
+    match open {
+        .Claims => next != .Minor,
+        .Summary | .Major => next == .Group || next == .Case,
+        _ => false,
+    }
+}
+
+priv fn SectionScan.start(mut scan: SectionScan, kind: SectionKind, rank: u64, from: heme.Position) {
+    while !scan.open.is_empty() {
+        let top = scan.items[scan.open[scan.open.len() - 1]]
+        if top.rank < rank && !ends_section(top.kind, kind) { break }
+        scan.close()
+    }
+    scan.open.push(scan.items.len())
+    scan.items.push(Passage { kind, rank, range: heme.Range { start: from, end: from } })
+}
+
+// An indexed claim ends the specification headings before it. Prose such as
+// 【請求項１】に係る発明 in a specification has no claim in the index.
+priv fn SectionScan.claim(mut scan: SectionScan) {
+    while !scan.open.is_empty() {
+        let top = scan.items[scan.open[scan.open.len() - 1]]
+        if top.rank == 0 || top.kind == .Claims { break }
+        scan.close()
+    }
+}
+
+// Sections in document order, each enclosing section before its children.
+priv fn sections(doc: heme.Document, draft: Draft) -> Vec<Passage> from {} {
+    let scan = SectionScan {}
+    let cursor = doc.positions()
+    let claim: u64 = 0
+    for i in 0..doc.line_count() {
+        let .Some(line) = doc.line(i) else { continue }
+        let raw: view str = line[..comment_start(line)]
+        let s: view str = raw[..trimmed_end(raw)]
+        let at = spaces(s, 0)
+        if at >= s.len() { continue }
+        let base = doc.line_start(i) ?? 0
+        while claim < draft.claims.len() && draft.claims[claim].block.start.line < i { claim += 1 }
+        let from = at
+        let opened = false
+        for _ in 0..6 {
+            if at >= s.len() { break }
+            match section_lead(s, at) {
+                .Paragraph(next) => { at = next },
+                .Title { kind, next } => {
+                    let .Some(start) = cursor.at(base + from) else { break }
+                    // 【書類名】明細書【発明の名称】 can share one line.
+                    if opened { scan.tail = start }
+                    let (placed, rank) = scan.place(kind, s.matches_at(at, "【書類名】"))
+                    scan.start(placed, rank, start)
+                    opened = true
+                    at = next
+                    from = next
+                },
+                .Body => {
+                    if claim < draft.claims.len() && draft.claims[claim].block.start.line == i {
+                        // Text can precede the heading on the same line.
+                        let start = draft.claims[claim].block.start
+                        if opened || cursor.at(base + from) != .Some(start) { scan.tail = start }
+                        scan.claim()
+                    }
+                    break
+                },
+            }
+        }
+        if cursor.at(base + s.len()) is .Some(end) { scan.tail = end }
+    }
+    while !scan.open.is_empty() { scan.close() }
+    move scan.items
+}
+
+// Runs of at least two lines that hold nothing except a note.
+priv fn note_blocks(doc: heme.Document) -> Vec<heme.Range> from {} {
+    let result: Vec<heme.Range> = []
+    let first: Option<heme.Range> = .None
+    let last: Option<heme.Range> = .None
+    for i in 0..doc.line_count() + 1 {
+        let span: Option<heme.Range> = .None
+        if doc.line(i) is .Some(line) {
+            let at = comment_start(line)
+            if at < line.len() && at == spaces(line, 0) { span = doc.line_range(i, at, trimmed_end(line)) }
+        }
+        if span.is_some() {
+            if first.is_none() { first = span }
+            last = span
+            continue
+        }
+        if first is .Some(a) && last is .Some(z) && a.start.line < z.end.line {
+            result.push(heme.Range { start: a.start, end: z.end })
+        }
+        first = .None
+        last = .None
+    }
+    result
+}

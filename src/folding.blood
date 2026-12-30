@@ -1,0 +1,68 @@
+namespace jppatentls
+
+// The first line keeps the heading and the start of its text in view.
+priv fn fold(range: heme.Range) -> Option<heme.FoldingRange> from {} {
+    if range.start.line >= range.end.line { return .None }
+    .Some(heme.FoldingRange.lines(range.start.line, range.end.line))
+}
+
+// When another heading starts on this block's last line, hiding the whole
+// line would hide that heading too.
+priv fn bounded_fold(range: heme.Range, shared: bool, support: heme.FoldingSupport) -> Option<heme.FoldingRange> from {} {
+    if !shared { return fold(range) }
+    if range.start.line >= range.end.line { return .None }
+    if support.line_folding_only {
+        let last = range.end.line - 1
+        if range.start.line >= last { return .None }
+        return .Some(heme.FoldingRange.lines(range.start.line, last))
+    }
+    let result = heme.FoldingRange.lines(range.start.line, range.end.line)
+    result.end_character = .Some(range.end.character)
+    .Some(result)
+}
+
+priv fn shared_with_claim(draft: Draft, end: heme.Position) -> bool {
+    let i = std.slice.partition_point(draft.claims, |claim| { claim.block.start.at_or_before(end) })
+    i > 0 && draft.claims[i - 1].block.start == end
+}
+
+priv fn shared_with_section(parts: Vec<Passage>, end: heme.Position) -> bool {
+    let i = std.slice.partition_point(parts, |part| { part.range.start.at_or_before(end) })
+    i > 0 && parts[i - 1].range.start == end
+}
+
+priv fn claim_fold(draft: Draft, index: u64, support: heme.FoldingSupport) -> Option<heme.FoldingRange> from {} {
+    let block = draft.claims[index].block
+    let shared = index + 1 < draft.claims.len() && draft.claims[index + 1].block.start.line == block.end.line
+    bounded_fold(block, shared, support)
+}
+
+priv fn section_fold(part: Passage, parts: Vec<Passage>, draft: Draft, support: heme.FoldingSupport) -> Option<heme.FoldingRange> from {} {
+    let shared = shared_with_claim(draft, part.range.end) || shared_with_section(parts, part.range.end)
+    bounded_fold(part.range, shared, support)
+}
+
+// Heme keeps the first folds of a list that exceeds the editor's limit.
+// Put principal sections first, then claims, details and notes.
+priv fn folds(mut session: Session, ctx: heme.Context, support: heme.FoldingSupport, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.FoldingRange>> {
+    let doc = ctx.document
+    let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Empty }
+    let result: Vec<heme.FoldingRange> = []
+    let parts = sections(doc, draft)
+    for part in parts {
+        if part.rank <= 2 && section_fold(part, parts, draft, support) is .Some(item) { result.push(item) }
+    }
+    for i in 0..draft.claims.len() {
+        if claim_fold(draft, i, support) is .Some(item) { result.push(item) }
+    }
+    for part in parts {
+        if part.rank > 2 && section_fold(part, parts, draft, support) is .Some(item) { result.push(item) }
+    }
+    for note in note_blocks(doc) {
+        let .Some(item) = fold(note) else { continue }
+        if support.supports_kind(.Comment) { item.kind = .Some(.Comment) }
+        result.push(item)
+    }
+    .Value(result)
+}

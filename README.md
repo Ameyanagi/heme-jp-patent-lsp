@@ -29,7 +29,7 @@ You can also download the VSIX for your platform from a successful [CI run](http
 
 Choose **Heme JP Patent: Open Specification Example** in the Command Palette. The unsaved copy opens at `さらに好ましくは`. The example compares designs for a condensation collector with a detachable inspection strip. All values are fictional. No prototypes or measurements are reported.
 
-1. Hover over `さらに好ましくは`. Compare the stated examples with the 17 to 20 μm interval. Example 2 uses `１８０００ｎｍ` (18 μm). The comparison example is outside the interval. This alone raises no warning.
+1. Hover over `さらに好ましくは`. Compare the stated examples with the 17 to 20 μm interval. Example 2 uses `１８０００ｎｍ` (18 μm), which also shows an inline `= 18 μm` unit-conversion hint linking back to the base range. The comparison example is outside the interval. This alone raises no warning.
 2. Change the previous `２２μｍ以下` to `１９μｍ以下`. Only the inner `１７μｍ以上２０μｍ以下` is underlined. The warning points back to the preceding interval. Undo to clear it. There is no automatic numerical fix.
 3. Hover over `例えば` in paragraph 0007. Choose `銅` and press **F12** to see two examples and one comparison. From an example, **F12** returns to the listing. Titanium is listed without a matching statement.
 4. Replace `さらに好ましくは` with `さらに好` and choose the suggested wording. The existing `１７μｍ` remains intact. To request suggestions manually use **Trigger Suggest**. A short prefix such as `例え` also works before an existing Japanese comma.
@@ -38,7 +38,7 @@ Choose **Heme JP Patent: Open Specification Example** in the Command Palette. Th
 
 コマンドパレットで **Heme JP Patent: 明細書のサンプルを開く** を選びます。架空の「検査片を備えた結露水回収板」を題材にしています。寸法は説明用の設計値で、実験データではありません。
 
-- **範囲を見比べる**　段落【００１０】の「さらに好ましくは」にマウスを置きます。１７～２０ μm の範囲に対して、実施例２の「１８０００ｎｍ」が「18 μm」として表示されます。冒頭の「３０μｍ未満」に戻ると、比較例１の３０ μm が上限を含まないため範囲外だと分かります。
+- **範囲を見比べる**　段落【００１０】の「さらに好ましくは」にマウスを置きます。１７～２０ μm の範囲に対して、実施例２の「１８０００ｎｍ」が「18 μm」として表示されます。実施例２の「１８０００ｎｍ」の右には基本範囲の単位に換算したインレイヒント（`= 18 μm`）も表示され、クリックすると基本範囲へ移動できます。冒頭の「３０μｍ未満」に戻ると、比較例１の３０ μm が上限を含まないため範囲外だと分かります。
 - **修正の影響を確認する**　「より好ましくは」の上限「２２」だけを「１９」に変更します。続く「１７μｍ以上２０μｍ以下」の警告を開くと、比較した箇所に移動できます。元に戻すと警告は消えます。
 - **例示をたどる**　段落【０００７】の「例えば」にマウスを置くと、銅、アルミニウム、チタンの記載先が分かります。「銅」で **F12** を押して実施例と比較例を確認し、実施例の「銅」で **F12** を押して戻ります。**Shift+F12** で参照先も一覧できます。
 - **定型文を補完する**　「さらに好ましくは」の部分を「さらに好」と打ち直し、候補を **Tab** で確定します。後ろの数値や読点は残ります。ほかに「例え」「本実施」「以下」などの書き出しや、見出しの「【発」も試せます。IME の確定後に候補が出ない場合は、コマンドパレットから **候補をトリガー** を実行します。
@@ -56,7 +56,8 @@ The [complete example](examples/collector.jppat) includes a specification, four 
 1. Press **Ctrl+Shift+P** and choose **Heme JP Patent: Open Example**. Each invocation opens a fresh, unsaved copy with five claims. You can also open the saved [dew.jppat](examples/dew.jppat) directly.
 2. In **Outline**, choose `請求項２` and press **Shift+F12**. The references include the interval `１～３` in claim 4. Hover over an explicit reference for a preview, or use **F12** to visit its heading.
 3. In the last claim, place the caret on the underlined `９` after `請求項` and press **Ctrl+.**. Read the excerpts. For this exercise, choose **引用を請求項２に変更**. Only `９` changes to `２`. The warning clears and **F12** now leads to claim 2.
-4. Press **Ctrl+Z** once to restore the text and warning. To try completion, type `請求項` in a claim body. If the list does not appear, press **Ctrl+Space**.
+4. Press **Ctrl+Z** once to restore the text and warning. Put the caret on the number of claim 2 and choose **Show Call Hierarchy** (**Shift+Alt+H**) to see that claim 4 depends on it. Switch the direction to see the claims it cites.
+5. To try completion, type `請求項` in a claim body. If the list does not appear, press **Ctrl+Space**.
 
 For your own draft, open a local `.jppat` file or choose **Japanese Patent Claims** with **Ctrl+K**, **M** in a local text file or untitled editor. Plain text and unrelated `.uspat` files stay inactive by default. Switching back to **Plain Text** clears the draft's diagnostics.
 
@@ -65,6 +66,8 @@ For your own draft, open a local `.jppat` file or choose **Japanese Patent Claim
 コマンドパレットで **Heme JP Patent: 日本の請求項のサンプルを開く** を選ぶと、練習用の未保存のコピーが開きます。番号にカーソルを置き、**F12** で見出しに移動、**Shift+F12** で引用箇所を一覧表示できます。
 
 最後の「請求項９」の「９」で **Ctrl+.** を押し、各候補の抜粋を確認します。練習として **引用を請求項２に変更** を選ぶと、「９」だけが「２」に変わり、警告が消えます。**Ctrl+Z** を１回押すと、元の文章と警告が戻ります。候補は文書順で最大４件です。どの引用先が適切かは利用者が判断してください。
+
+請求項の番号で **Shift+Alt+H**（呼び出し階層の表示）を押すと、請求項の従属関係をツリーでたどれます。「呼び出し元」はその請求項を引用する請求項、「呼び出し先」はその請求項が引用する請求項です。いずれも同じ草稿の中だけを調べます。請求項や明細書の見出しは折りたたむことができ、**Shift+Alt+→** で番号、引用、行、請求項の順に選択範囲を広げられます。
 
 「特許文献１の請求項９」のように外部の文献を引用する場合は、途中で改行しても、草稿内の請求項への移動や修正候補の表示を控えます。「（取り消し）」「〔削除〕」などの表示がある請求項は補完候補から外れます。文献や状態の表記によっては判別できないことがあります。
 
@@ -84,7 +87,17 @@ Use one claim set per draft. The server reads plain text. It has no PDF, DOCX or
 
 ## Navigation, warnings and edits
 
-Hover shows the heading's line, its first nonempty body line and a reference count. Put the caret on a number or immediately after its last digit. **Go to Definition** lists all matching headings for a duplicate. **Find All References** selects the printed digits for an endpoint and the entire interval for an implied number. Forward references can resolve. Numbering gaps alone are quiet.
+Hover shows the heading's line, its first nonempty body line and a reference count. Editors that prefer Markdown receive escaped Markdown formatting, while others receive plain text. Put the caret on a number or immediately after its last digit. **Go to Definition** returns `LocationLink` targets (showing the full claim block, measurement statement or material listing alongside its selected heading or label, with automatic fallback to plain locations for editors without link support) and lists all matching headings for a duplicate. **Find All References** selects the printed digits for an endpoint and the entire interval for an implied number. Forward references can resolve. Numbering gaps alone are quiet.
+
+**Highlights.** On a claim number, its headings are marked as writes and its citations as reads, including intervals that imply it. On a measurement, the defining base range is marked as a write and nested preferred ranges, claim ranges and example values as reads. On a listed material, the `例えば` listing site is marked as a write and example or comparison uses as reads.
+
+**Unit-conversion inlay hints.** When a stated example or comparison measurement uses a different compatible length unit than its governing base range (such as `１８０００ｎｍ` against a `μm` base range), an inline hint such as `= 18 μm` appears immediately after the value with a Japanese tooltip and a clickable link to the base range. Same-unit numbers, ranges and claim references produce no hints.
+
+**Claim dependencies.** The call hierarchy shows claims of the same draft. Incoming calls are the claims that cite the selected one, and outgoing calls are the claims it cites. Each entry lists the exact citation spans. The server includes a claim that cites itself and leaves out missing targets and external citations. Repeated headings appear separately. A claim marked `（削除）` stays in the tree without a deprecation mark, because the label is only a text pattern. The server checks each expanded entry against the current text. It returns nothing if the draft was closed or the number is gone, and for a repeated number after any edit. Heme refuses an entry whose old position no longer exists, so reopen the hierarchy after larger edits. One reply lists at most 16,384 citation spans. The tree follows printed citations and does not judge legal dependency.
+
+**Folding and selection.** Claims, document labels, specification headings, numbered examples and blocks of at least two note lines can fold. Application headings nest as in the current form and in older ones that contain `【発明の詳細な説明】`. Unfamiliar headings belong to the principal section around them. Paragraph numbers and labels such as `【図１】` do not fold. If an editor limits the number of folds, principal sections and claims come first. **Expand Selection** grows from a number through its citation or measurement to the line, the claim or section, and the draft.
+
+**Outline.** The list contains claims only. Editors that support labels show it as `特許請求の範囲`.
 
 Completion offers earlier, unambiguous headings at recognized citation positions. It skips marked headings and stays off inside a marked claim. It defaults to full-width digits after `請求項`, keeps a mixed-width prefix and continues in the width of the last typed digit. It replaces only the existing number.
 
@@ -98,7 +111,7 @@ Completion offers earlier, unambiguous headings at recognized citation positions
 
 Each citation entry produces at most one warning. The first 100 warnings are shown, followed by a summary when necessary. A missing-number hover is suppressed when the same warning is already visible at that position. Overlapping intervals only trigger a repetition warning for a repeated printed endpoint.
 
-**Quick Fix** applies to a visible `missing-claim` warning for a single explicit number. Select its digits exactly, or put the caret on or immediately after them. Up to four eligible earlier headings appear in document order with excerpts. The last option reports any additional eligible headings omitted. No choice is preferred or applied automatically. One versioned edit preserves the digit width and leaves the rest of the draft untouched.
+**Quick Fix** applies to a visible `missing-claim` warning for a single explicit number. Select its digits exactly, or put the caret on or immediately after them. Up to four eligible earlier headings appear in document order with excerpts. The last option reports any additional eligible headings omitted. No choice is preferred or applied automatically. One versioned edit preserves the digit width and leaves the rest of the draft untouched. An editor with change annotations can show `引用番号の変更` and the two numbers in a preview. The annotation never asks for confirmation.
 
 A local citation can wrap before `に記載` or `で規定`. Quick Fixes are withheld when the claim set contains a recognized deletion or amendment marker. Lists, intervals, duplicate or unfinished headings, possible publication identifiers, ambiguous phrases, leading zeroes and mixed-width numbers can also suppress the choices. An eligible target needs a usable excerpt, a lower number and an earlier position. It must have no apparent dependency or a single resolved chain of earlier references. The tool cannot determine the author's intent.
 
@@ -115,9 +128,9 @@ scripts/fetch.sh
 blood build --frozen --release -o heme-jp-patent-lsp
 ```
 
-Send `languageId` exactly `heme-patent-jp`. Heme ignores other language IDs before storing a snapshot, even on a `.jppat` URI. The server also skips analysis for `.uspat` paths if the user overrides their mode. Untitled buffers and neutral names such as `.txt` follow the selected mode. Its diagnostic source is `heme-jp-patent`. It supports UTF-8, UTF-16 and UTF-32 positions, incremental synchronization, symbols, hover, definitions, references, completion and Quick Fixes. For [versioned edits](https://github.com/Ameyanagi/heme-lsp/blob/727b3f4560408020fdb3116658b3df61c8a6fe80/docs/actions.md), advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards late actions if the document closes, changes version or language, or the request is canceled.
+Send `languageId` exactly `heme-patent-jp`. Heme ignores other language IDs before storing a snapshot, even on a `.jppat` URI. The server also skips analysis for `.uspat` paths if the user overrides their mode. Untitled buffers and neutral names such as `.txt` follow the selected mode. Its diagnostic source is `heme-jp-patent`. It supports UTF-8, UTF-16 and UTF-32 positions, incremental synchronization, symbols, hover (plain text and escaped Markdown), definitions (`LocationLink` and `Location`), references, document highlights, folding, selection ranges, call hierarchy, unit-conversion inlay hints, completion and Quick Fixes. Warnings are pushed. The server does not offer pull diagnostics, since an editor such as VS Code would then show each warning twice. For [versioned edits](https://github.com/Ameyanagi/heme-lsp/blob/0e3e014772ca130b6f9fc0da5f8096873f69154b/docs/actions.md), advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards late actions if the document closes, changes version or language, or the request is canceled.
 
-Local edits rescan from the preceding heading through the next unchanged heading. Later positions shift and diagnostics are rechecked across the draft. Changed section labels and ambiguous boundaries trigger a full rebuild. A range occupies one index entry. Beyond 4,096 headings or 16,384 citation entries the server reports a limit and discards the partial index. Heme caps LSP payloads at 16 MiB.
+Registrations are checked at startup. An invalid one stops the server with a message on stderr. Local edits rescan from the preceding heading through the next unchanged heading. Later positions shift and diagnostics are rechecked across the draft. Changed section labels and ambiguous boundaries trigger a full rebuild. A range occupies one index entry. Beyond 4,096 headings or 16,384 citation entries the server reports a limit and discards the partial index. Heme caps LSP payloads at 16 MiB.
 
 ## Development and verification
 
@@ -143,12 +156,12 @@ scripts/test-vscode.sh
 scripts/test-vscode.sh --packaged
 ```
 
-The property sweep compares incremental and fresh parses after arbitrary edits. The [stdio test](scripts/test-stdio.cjs) drives the compiled server directly against saved and unsaved examples, including unrelated language IDs, wrapped publication citations, status changes and exact versioned edits. Each editor run uses fresh profiles (Xvfb on Linux) in Restricted Mode and exercises cold starts by filename and both commands. The specification run checks exact units, linked ranges, reverse navigation, changed examples, automatic and manual completion, and Undo. The second run installs only the generated VSIX. Tests cover mode changes, an unrelated `.uspat`, server restart, navigation, completion, the `２` choice and one Undo, and verify that files and settings are unchanged.
+The property sweep compares incremental and fresh parses after arbitrary edits. Differential `check_rebuild` checks and `heme_verify` matrix and scenario tests verify incremental `reuse(...)`, UTF-8/UTF-16/UTF-32 × `Minimal`/`Standard`/`Modern` capability profiles, edit/undo/close/reopen lifecycles and `.uspat` exclusion. The [stdio test](scripts/test-stdio.cjs) drives the compiled server directly against saved and unsaved examples, including unrelated language IDs, wrapped publication citations, status changes and exact versioned edits. It also checks the claim tree, folds, highlights, selections, unit-conversion inlay hints, `LocationLink` definitions, Markdown hover and annotated edits. Each editor run uses fresh profiles (Xvfb on Linux) in Restricted Mode and exercises cold starts by filename and both commands. The specification run checks exact units, unit-conversion inlay hints, linked ranges, reverse navigation, changed examples, automatic and manual completion, and Undo. The second run installs only the generated VSIX. Tests cover mode changes, an unrelated `.uspat`, server restart, navigation, the claim tree, folding, selection, completion, the `２` choice and one Undo, and verify that files and settings are unchanged.
 
 For [paired edit and full-parse benchmarks](src/benchmark_tests.blood), use `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. Both paths compute diagnostics. Timings exclude snapshot creation and editor communication.
 
 ## Provenance and license
 
-This independent Japanese server was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). Its Blood namespace is `jppatentls`. The [manifest](package.blood) and [lock](package.lock) pin the public [Heme framework at 727b3f4](https://github.com/Ameyanagi/heme-lsp/commit/727b3f4560408020fdb3116658b3df61c8a6fe80).
+This independent Japanese server was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). Its Blood namespace is `jppatentls`. The [manifest](package.blood) and [lock](package.lock) pin the public [Heme framework at 0e3e014](https://github.com/Ameyanagi/heme-lsp/commit/0e3e014772ca130b6f9fc0da5f8096873f69154b).
 
 You may use the original code under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The SPDX expression is `MIT OR Apache-2.0`. See [third-party notices](THIRD-PARTY-NOTICES.md) for upstream components.

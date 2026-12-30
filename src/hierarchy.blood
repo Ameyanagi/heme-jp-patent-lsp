@@ -1,0 +1,121 @@
+namespace jppatentls
+
+// The editor returns this key with the item. It names a claim by number and
+// means nothing until the live index of the same open draft confirms it.
+@derive(Copy, std.Json)
+priv struct ClaimKey { claim: u64, version: i32 }
+
+// An interval can cover every claim, and a claim can repeat it. Bound the
+// citation spans in one reply independently of the size of the draft.
+priv const MAX_CALL_SITES: u64 = 16384
+
+priv fn claim_item(doc: heme.Document, claim: Claim) -> heme.HierarchyItem from {} {
+    let item = doc.hierarchy_item(label(claim.heading.id), .Module, claim.block, claim.heading.range)
+    if !claim.preview.is_empty() { item.detail = .Some(claim.preview.clone()) }
+    item.set_data(ClaimKey { claim: claim.heading.id, version: doc.version() })
+    item
+}
+
+// Links carry only their owner's number, which a duplicate heading shares.
+// Both lists follow the document, so positions identify the actual owner.
+priv fn claim_links(draft: Draft, index: u64) -> (u64, u64) {
+    let start = draft.claims[index].block.start
+    let first = std.slice.partition_point(draft.links, |link| { !start.at_or_before(link.first.range.start) })
+    if index + 1 == draft.claims.len() { return (first, draft.links.len()) }
+    let next = draft.claims[index + 1].block.start
+    (first, std.slice.partition_point(draft.links, |link| { !next.at_or_before(link.first.range.start) }))
+}
+
+// Never answer from the item's name, range or detail. An edit may have moved
+// the claim, removed it or given its number to a second heading. A repeated
+// number needs the exact heading of the same version to tell them apart.
+priv fn live_claim(doc: heme.Document, draft: Draft, item: heme.HierarchyItem) -> Option<u64> {
+    let .Ok(.Some(key)) = try item.data<ClaimKey>() else { return .None }
+    let first = draft.first_claim.lookup(key.claim)?
+    if !draft.ambiguous.contains(key.claim) { return .Some(first) }
+    if key.version != doc.version() { return .None }
+    for i in first..draft.claims.len() {
+        let heading = draft.claims[i].heading
+        if heading.id == key.claim && heading.range == item.selection_range { return .Some(i) }
+    }
+    .None
+}
+
+priv fn prepare_claims(mut session: Session, ctx: heme.Context, point: heme.Position, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.HierarchyItem>> {
+    let doc = ctx.document
+    let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Empty }
+    let .Some(mark) = target(draft, point) else { return .Empty }
+    let items: Vec<heme.HierarchyItem> = []
+    for claim in draft.claims {
+        // On a heading the choice is clear even if its number is repeated.
+        if claim.heading == mark { return .Value([claim_item(doc, claim)]) }
+        if claim.heading.id == mark.id { items.push(claim_item(doc, claim)) }
+    }
+    if items.is_empty() { return .Empty }
+    .Value(items)
+}
+
+priv fn dependent_claims(mut session: Session, workspace: heme.Workspace, item: heme.HierarchyItem, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.IncomingCall>> {
+    let .Some(doc) = workspace.documents.get(item.uri) else { return .Empty }
+    let .Some(draft) = session.drafts.get_view(item.uri) else { return .Empty }
+    let .Some(index) = live_claim(doc, draft, item) else { return .Empty }
+    let id = draft.claims[index].heading.id
+    let calls: Vec<heme.IncomingCall> = []
+    for i in 0..draft.claims.len() {
+        let (first, after) = claim_links(draft, i)
+        let from_ranges: Vec<heme.Range> = []
+        for k in first..after {
+            if mention(draft.links[k], id) is .Some(range) { from_ranges.push(range) }
+        }
+        if !from_ranges.is_empty() {
+            calls.push(heme.IncomingCall { caller: claim_item(doc, draft.claims[i]), from_ranges })
+        }
+    }
+    .Value(calls)
+}
+
+// Visit headings, never the numbers of an interval such as １～９９９９９９.
+priv fn citations_from(doc: heme.Document, draft: Draft, index: u64, limit: u64) -> Vec<heme.OutgoingCall> from {} {
+    let (first, after) = claim_links(draft, index)
+    let calls: Vec<heme.OutgoingCall> = []
+    if limit == 0 || first == after { return calls }
+    // Give each cited claim one span first so repeated citations to earlier
+    // claims cannot drop later cited claims under MAX_CALL_SITES.
+    let next_link: Vec<u64> = []
+    let claim_ids: Vec<u64> = []
+    let sites: u64 = 0
+    for claim in draft.claims {
+        if sites == limit { break }
+        for k in first..after {
+            if mention(draft.links[k], claim.heading.id) is .Some(range) {
+                calls.push(heme.OutgoingCall { callee: claim_item(doc, claim), from_ranges: [range] })
+                next_link.push(k + 1)
+                claim_ids.push(claim.heading.id)
+                sites += 1
+                break
+            }
+        }
+    }
+    for c in 0..calls.len() {
+        if sites == limit { break }
+        let id = claim_ids[c]
+        for k in next_link[c]..after {
+            if sites == limit { break }
+            if mention(draft.links[k], id) is .Some(range) {
+                calls[c].from_ranges.push(range)
+                sites += 1
+            }
+        }
+    }
+    calls
+}
+
+priv fn cited_claims(mut session: Session, workspace: heme.Workspace, item: heme.HierarchyItem, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.OutgoingCall>> {
+    let .Some(doc) = workspace.documents.get(item.uri) else { return .Empty }
+    let .Some(draft) = session.drafts.get_view(item.uri) else { return .Empty }
+    let .Some(index) = live_claim(doc, draft, item) else { return .Empty }
+    .Value(citations_from(doc, draft, index, MAX_CALL_SITES))
+}

@@ -13,7 +13,7 @@ priv fn published(messages: Vec<std.bytes.Bytes>) -> Vec<heme.Diagnostic> fails 
 }
 
 test "incremental repair updates diagnostics and every query, stale edits do nothing" {
-    let app = server()
+    let app = server()?
     let init = app.handle(INIT)?
     let setup = std.json.Cursor.new(init[0]).field("result")?
     assert setup.field("serverInfo")?.field("name")?.as_str()? == "Heme JP Patent"
@@ -55,7 +55,7 @@ test "incremental repair updates diagnostics and every query, stale edits do not
 }
 
 test "discard invalidated indices, clear warnings on close and start over on reopen" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let _ = app.handle(OPEN)?
@@ -75,7 +75,7 @@ test "discard invalidated indices, clear warnings on close and start over on reo
 }
 
 test "another open draft cannot supply a missing heading" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let other = OPEN.replace("lamp.jppat", "other.jppat")
@@ -88,7 +88,7 @@ test "another open draft cannot supply a missing heading" {
 
 test "only the exact Japanese language ID enables analysis and queries even for a jppat URI" {
     for language in ["heme-patent-us", "plaintext", "markdown", "heme-jp-patent", "HEME-PATENT-JP", ""] {
-        let app = server()
+        let app = server()?
         let _ = app.handle(ACTION_INIT)?
         let _ = app.handle(READY)?
         assert app.handle(OPEN.replace(JP_LANGUAGE, language))?.is_empty()
@@ -113,7 +113,7 @@ test "only the exact Japanese language ID enables analysis and queries even for 
 }
 
 test "explicit Japanese mode accepts neutral names and skips US paths even with escapes" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(ACTION_INIT)?
     let _ = app.handle(READY)?
     for name in ["notes.uspat", "notes.UsPaT?source=.jppat", "草稿%2eus%70at#tab", "x.%75%73%70%61%74"] {
@@ -156,7 +156,7 @@ test "a containing token takes priority over the preceding end boundary" {
 }
 
 test "an incremental line break moves the diagnostic without creating another claim" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let _ = app.handle(OPEN)?
@@ -175,7 +175,7 @@ test "an incremental line break moves the diagnostic without creating another cl
 }
 
 test "duplicate claim warnings point to the earlier heading when supported" {
-    let s = server()
+    let s = server()?
     let init = INIT.replace(r#""documentSymbol":"#, r#""publishDiagnostics":{"relatedInformation":true},"documentSymbol":"#)
     let _ = s.handle(init)?
     let _ = s.handle(READY)?
@@ -189,7 +189,7 @@ test "duplicate claim warnings point to the earlier heading when supported" {
 }
 
 test "editing only the words after a number updates endpoint navigation and clears a missing interior claim" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let request = OPEN.replace("【請求項２】💡の印の、請求項９に記載の灯。", r#"【請求項３】レンズ。\n【請求項４】請求項１～３ｍｍの厚さ。"#)
@@ -218,7 +218,7 @@ test "editing only the words after a number updates endpoint navigation and clea
 }
 
 test "a hover omits only the missing message that is already published at the caret" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let warnings = published(app.handle(OPEN)?)?
@@ -244,7 +244,7 @@ test "a hover omits only the missing message that is already published at the ca
 }
 
 test "a missing hover remains available beyond the diagnostic limit" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let more = r#"\n   請求項９。"#.repeat(100)

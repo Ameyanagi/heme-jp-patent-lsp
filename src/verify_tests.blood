@@ -1,0 +1,228 @@
+namespace jppatentls
+
+@derive(std.Json)
+priv struct RebuildEdge {
+    name: str
+    ranges: Vec<heme.Range>
+}
+
+@derive(std.Json)
+priv struct RebuildSnapshot {
+    hover: Option<heme.HoverResult>
+    definition: Option<heme.GotoResult>
+    references: Option<Vec<heme.Location>>
+    symbols: Option<Vec<heme.DocumentSymbol>>
+    highlights: Option<Vec<heme.DocumentHighlight>>
+    folds: Option<Vec<heme.FoldingRange>>
+    selection: Option<Vec<heme.SelectionRange>>
+    incoming: Vec<RebuildEdge>
+    outgoing: Vec<RebuildEdge>
+    inlay_hints: Option<Vec<heme.InlayHint>>
+}
+
+priv const REBUILD_BEFORE: str = "【書類名】明細書\r\n【００１０】\r\n　膜厚は１０μｍ以上３０μｍ未満である。\r\n【実施例１】\r\n　💧膜厚は１８０００ｎｍである。\r\n【書類名】特許請求の範囲\r\n【請求項１】\r\n　傾斜板。\r\n【請求項２】\r\n　💧請求項９に記載の板。\r\n"
+priv const REBUILD_AFTER: str = "【書類名】明細書\r\n【００１０】\r\n　膜厚は１０μｍ以上３０μｍ未満である。\r\n【実施例１】\r\n　💧膜厚は１８０００ｎｍである。\r\n【書類名】特許請求の範囲\r\n【請求項１】\r\n　傾斜板。\r\n【請求項２】\r\n　💧請求項１に記載の板。\r\n"
+
+priv fn capture_snapshot(mut editor: heme.TestClient<Session>, uri: str, cite: heme.Position,
+    claim1: heme.Position, nm: heme.Position, viewport: heme.Range)
+    -> RebuildSnapshot fails { heme.TestError } {
+    let hover = editor.hover(uri, cite)?
+    let definition = editor.definition(uri, cite)?
+    let references = editor.references(uri, position: claim1, include_declaration: true)?
+    let symbols = editor.symbols(uri)?
+    let highlights = editor.document_highlight(uri, claim1)?
+    let folds = editor.folding_range(uri)?
+    let selection = editor.selection_range(uri, [cite, nm])?
+    let incoming: Vec<RebuildEdge> = []
+    let outgoing: Vec<RebuildEdge> = []
+    if editor.prepare_call_hierarchy(uri, claim1)? is .Some(items) && !items.is_empty() {
+        if editor.incoming_calls(items[0])? is .Some(calls) {
+            for call in calls {
+                incoming.push(RebuildEdge { name: call.caller.name.clone(), ranges: call.from_ranges.clone() })
+            }
+        }
+    }
+    if symbols is .Some(outline) && outline.len() >= 2 {
+        if editor.prepare_call_hierarchy(uri, outline[1].selection_range.start)? is .Some(items) && !items.is_empty() {
+            if editor.outgoing_calls(items[0])? is .Some(calls) {
+                for call in calls {
+                    outgoing.push(RebuildEdge { name: call.callee.name.clone(), ranges: call.from_ranges.clone() })
+                }
+            }
+        }
+    }
+    let inlay_hints = editor.inlay_hint(uri, viewport)?
+    RebuildSnapshot {
+        hover, definition, references, symbols, highlights, folds, selection, incoming, outgoing, inlay_hints
+    }
+}
+
+priv fn modern_client(encoding: heme.Encoding) -> heme.TestClient<Session> fails { heme.TestError, heme.RegistrationError } {
+    let options = heme.TestOptions { encoding, profile: .Modern, prefer_markdown: true }
+    heme.TestClient.with_options(move server()?, move options)?
+}
+
+priv fn check_encoding_rebuild(encoding: heme.Encoding) fails { heme.TestError, heme.RegistrationError, std.NotFound } {
+    let uri = "untitled:rebuild.jppat"
+    let live = modern_client(encoding)?
+    live.open(uri, JP_LANGUAGE, REBUILD_BEFORE)?
+    let broken = live.find(uri, "９")?
+    // Incremental single-character edit inside claim 2 exercises reuse(...).
+    live.change(uri, move [heme.TextEdit { range: broken, new_text: "１" }])?
+    assert live.diagnostics(uri).get()?.diagnostics.is_empty()
+    let cite = broken.start
+    let claim1 = live.symbols(uri)?.get()?[0].selection_range.start
+    let nm = live.find(uri, "１８０００ｎｍ")?.start
+    let viewport = doc_range(live, uri)?
+    let clean = modern_client(encoding)?
+    live.check_rebuild(move clean, uri, REBUILD_AFTER, |mut editor, path| {
+        capture_snapshot(mut editor, path, cite, claim1, nm, viewport)?
+    })?
+    let direct = capture_snapshot(mut live, uri, cite, claim1, nm, viewport)?
+    assert direct.hover is .Some(h) && h.contents.kind == "markdown" && h.contents.value.contains("傾斜板")
+    assert direct.definition is .Some(.Links(links)) && links.len() == 1
+    assert direct.references is .Some(refs) && refs.len() == 2
+    assert direct.symbols is .Some(outline) && outline.len() == 2
+    assert direct.highlights is .Some(marks) && marks.len() == 2
+    assert direct.folds is .Some(folds) && !folds.is_empty()
+    assert direct.selection is .Some(sel) && sel.len() == 2
+    assert direct.incoming.len() == 1 && direct.incoming[0].name == "請求項２"
+    assert direct.outgoing.len() == 1 && direct.outgoing[0].name == "請求項１"
+    assert direct.inlay_hints is .Some(hints) && hints.len() == 1
+    live.shutdown()?
+}
+
+test "incremental reuse matches a clean open across all encodings and features" {
+    for encoding in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        check_encoding_rebuild(encoding)?
+    }
+}
+
+priv const MATRIX_DRAFT: str = "【書類名】明細書\n　膜厚は１０μｍ以上３０μｍ未満である。\n【実施例１】\n　💧膜厚は１８０００ｎｍである。\n【書類名】特許請求の範囲\n【請求項１】\n　傾斜板。\n【請求項２】\n　💧請求項１の板。\n【請求項３】\n　請求項９の板。\n"
+
+test "matrix covers every encoding and capability profile" {
+    let matrix = heme_verify.Matrix.new()
+    matrix.expect_each("outline and highlights")
+    matrix.expect_each("folds and selection")
+    matrix.expect_each("call hierarchy")
+    matrix.expect_each("inlay hints")
+    matrix.expect(.Reachable, "utf8 astral offset")
+    matrix.expect(.Reachable, "modern links and annotated fix")
+    matrix.expect(.Reachable, "standard plain fallback")
+    matrix.expect(.Reachable, "minimal fallback")
+    for encoding in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding, profile })?
+            let uri = "untitled:matrix.jppat"
+            c.open(uri, JP_LANGUAGE, MATRIX_DRAFT)?
+            let head = c.find(uri, "【請求項１】")?
+            let one = heme.Position { line: head.start.line, character: head.start.character + encoding.units("【請求項") }
+            let outline_count = if profile is .Minimal {
+                c.flat_symbols(uri)?.get()?.len()
+            } else {
+                c.symbols(uri)?.get()?.len()
+            }
+            let cite = c.find(uri, "💧請求項１")?
+            let cite_num = heme.Position { line: cite.end.line, character: cite.end.character - encoding.units("１") }
+            if encoding is .Utf8 && cite.start.character == 3 { matrix.reachable("utf8 astral offset") }
+            let marks = c.document_highlight(uri, one)?.get()?
+            assert matrix.always("outline and highlights", outline_count == 3 && marks.len() == 2 &&
+                marks[0].kind == .Some(.Write) && marks[1].kind == .Some(.Read))
+            let folds = c.folding_range(uri)?.get()?
+            let sel = c.selection_range(uri, [cite_num])?.get()?
+            assert matrix.always("folds and selection", !folds.is_empty() && sel.len() == 1 && !sel[0].parents.is_empty())
+            let items = c.prepare_call_hierarchy(uri, one)?.get()?
+            let incoming = c.incoming_calls(items[0])?.get()?
+            let outgoing = c.outgoing_calls(incoming[0].caller)?.get()?
+            assert matrix.always("call hierarchy", incoming.len() == 1 && incoming[0].caller.name == "請求項２" &&
+                outgoing.len() == 1 && outgoing[0].callee.name == "請求項１")
+            let hints = c.inlay_hint(uri, doc_range(c, uri)?)?.get()?
+            assert matrix.always("inlay hints", hints.len() == 1 &&
+                hints[0].label is .Parts(parts) && parts[0].value == "= 18 μm")
+            let def = c.definition(uri, cite_num)?.get()?
+            let broken = c.find(uri, "９")?
+            match profile {
+                .Modern => {
+                    let fixes = c.code_actions(uri, broken)?.get()?
+                    if def is .Links(links) && links.len() == 1 && fixes.len() == 2 && !fixes[0].edit.is_text_only() {
+                        matrix.reachable("modern links and annotated fix")
+                    }
+                },
+                .Standard => {
+                    let fixes = c.code_actions(uri, broken)?.get()?
+                    if def is .Locations(locs) && locs.len() == 1 && fixes.len() == 2 && fixes[0].edit.is_text_only() {
+                        matrix.reachable("standard plain fallback")
+                    }
+                },
+                .Minimal => {
+                    if def is .Locations(locs) && locs.len() == 1 && c.capabilities().code_actions.is_none() {
+                        matrix.reachable("minimal fallback")
+                    }
+                },
+            }
+            c.shutdown()?
+            matrix.case_checked()
+        }
+    }
+    let report = matrix.finish("JP Patent Matrix", 9)
+    assert report.cases == 9
+    for goal in report.goals { assert goal.hits > 0 }
+}
+
+priv const SCENARIO_URI: str = "untitled:scenario.jppat"
+priv const SCENARIO_USPAT: str = "file:///ignored.uspat"
+priv const SCENARIO_BROKEN: str = "【書類名】明細書\n膜厚は１０μｍ以上３０μｍ未満である。\n【実施例１】\n膜厚は１８０００ｎｍである。\n【書類名】特許請求の範囲\n【請求項１】灯。\n【請求項２】請求項９の灯。"
+
+priv fn scenario_state(mut steps: heme_verify.Trace<heme.TestClient<Session>>) -> str {
+    let .Ok(app) = try server() else { return "" }
+    let .Ok(c) = try heme.TestClient.new(move app) else { return "" }
+    if !steps.run(mut c) { return "" }
+    // Verify .uspat stays completely invisible to every query when open.
+    if c.workspace().documents.get(SCENARIO_USPAT).is_some() {
+        let .Ok(us_sym) = try c.symbols(SCENARIO_USPAT) else { return "" }
+        let .Ok(us_hint) = try c.inlay_hint(SCENARIO_USPAT, heme.Range {
+            start: heme.Position { line: 0, character: 0 }, end: heme.Position { line: 0, character: 0 }
+        }) else { return "" }
+        if us_sym.is_some() || us_hint.is_some() { return "uspat_leaked" }
+    }
+    let .Ok(syms) = try c.symbols(SCENARIO_URI) else { return "" }
+    if syms.is_none() { return "closed" }
+    let .Ok(viewport) = try doc_range(c, SCENARIO_URI) else { return "" }
+    let .Ok(hints_opt) = try c.inlay_hint(SCENARIO_URI, viewport) else { return "" }
+    let .Some(hints) = hints_opt else { return "" }
+    let .Ok(cite) = try c.find(SCENARIO_URI, "の灯。") else { return "" }
+    let num = heme.Position { line: cite.start.line, character: cite.start.character - 1 }
+    let .Ok(def_opt) = try c.definition(SCENARIO_URI, num) else { return "" }
+    let resolved = def_opt is .Some(.Locations(locs)) && locs.len() == 1
+    let uspat = c.workspace().documents.get(SCENARIO_USPAT).is_some()
+    let state = if resolved {
+        if hints.len() == 1 { "fixed" } else { "same_unit" }
+    } else if hints.len() == 1 {
+        if uspat { "broken+uspat" } else { "broken" }
+    } else {
+        "unexpected"
+    }
+    let _ = try c.shutdown()
+    state
+}
+
+priv fn replace_token(mut c: heme.TestClient<Session>, needle: str, replacement: str) -> bool {
+    let .Ok(range) = try c.find(SCENARIO_URI, needle) else { return false }
+    (try c.change(SCENARIO_URI, move [heme.TextEdit { range, new_text: replacement.clone() }])).is_ok()
+}
+
+test "scenario checks edit, undo, close, reopen and uspat exclusion" {
+    let plan = heme_verify.Scenario.new("closed", scenario_state)
+    plan.step("closed", "open", "broken", { mut c => (try c.open(SCENARIO_URI, JP_LANGUAGE, SCENARIO_BROKEN)).is_ok() })
+    plan.step("broken", "open uspat", "broken+uspat", { mut c => (try c.open(SCENARIO_USPAT, JP_LANGUAGE, SCENARIO_BROKEN)).is_ok() })
+    plan.step("broken+uspat", "close uspat", "broken", { mut c => (try c.close(SCENARIO_USPAT)).is_ok() })
+    plan.step("broken", "fix claim", "fixed", { mut c => replace_token(mut c, "９", "１") })
+    plan.step("fixed", "undo claim", "broken", { mut c => replace_token(mut c, "請求項１の", "請求項９の") })
+    plan.step("fixed", "same unit", "same_unit", { mut c => replace_token(mut c, "１８０００ｎｍ", "１８μｍ") })
+    plan.step("same_unit", "undo unit", "fixed", { mut c => replace_token(mut c, "１８μｍ", "１８０００ｎｍ") })
+    plan.step("fixed", "close fixed", "closed", { mut c => (try c.close(SCENARIO_URI)).is_ok() })
+    plan.step("broken", "close broken", "closed", { mut c => (try c.close(SCENARIO_URI)).is_ok() })
+    let report = plan.check("JP Patent Lifecycle")
+    assert report.states == 5 && report.edges == 9
+    for goal in report.goals { assert goal.hits > 0 }
+}

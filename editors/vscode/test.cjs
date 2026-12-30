@@ -7,6 +7,8 @@ const manifest = require('./package.json')
 const run = (name, ...args) => vscode.commands.executeCommand(`vscode.execute${name}Provider`, ...args)
 const diagnostics = doc => vscode.languages.getDiagnostics(doc.uri)
 const codeOf = warning => warning.code?.value ?? warning.code
+const targetUri = hit => hit.targetUri ?? hit.uri
+const targetSelection = hit => hit.targetSelectionRange ?? hit.range
 
 async function waitFor(check, message) {
   for (let attempt = 0; attempt < 150; attempt++) {
@@ -86,7 +88,9 @@ async function exerciseQuickFix(doc, warning, outline) {
   const target = outline[1].selectionRange
   const definitions = await run('Definition', doc.uri, range.start)
   assert.equal(definitions.length, 1)
-  assert.ok(definitions[0].range.isEqual(target) && definitions[0].uri.toString() === doc.uri.toString())
+  assert.ok(targetSelection(definitions[0]).isEqual(target) && targetUri(definitions[0]).toString() === doc.uri.toString())
+  assert.ok(definitions[0].targetRange?.isEqual(outline[1].range))
+  assert.ok(definitions[0].originSelectionRange?.isEqual(range))
   const uses = await run('Reference', doc.uri, target.start)
   assert.ok(uses.some(loc => loc.range.isEqual(range) && loc.uri.toString() === doc.uri.toString()))
   assert.ok(uses.some(loc => doc.getText(loc.range) === sample.range))
@@ -129,10 +133,12 @@ async function exercise(doc) {
   for (const caret of [point, point.translate(0, 1)]) {
     const hovers = await run('Hover', uri, caret)
     assert.ok(hovers.some(h => h.contents.some(item => item.value.replaceAll('&nbsp;', ' ').includes(sample.preview))))
+    assert.ok(hovers.some(h => h.contents.some(item => item.value.includes('**請求項１**'))))
     const definitions = await run('Definition', uri, caret)
     assert.equal(definitions.length, 1)
-    assert.equal(definitions[0].uri.toString(), uri.toString())
-    assert.ok(definitions[0].range.isEqual(outline[0].selectionRange))
+    assert.equal(targetUri(definitions[0]).toString(), uri.toString())
+    assert.ok(targetSelection(definitions[0]).isEqual(outline[0].selectionRange))
+    assert.ok(definitions[0].targetRange?.isEqual(outline[0].range))
   }
   const heading = outline[1].selectionRange
   for (const caret of [heading.start, heading.end]) {
@@ -150,7 +156,7 @@ async function exercise(doc) {
   assert.ok(replace.start.isEqual(warning.range.start) && replace.isEmpty)
   assert.equal(item.insertText, sample.repair)
   await edit(replace, item.insertText)
-  assert.ok((await run('Definition', uri, warning.range.start))[0].range.isEqual(outline[1].selectionRange))
+  assert.ok(targetSelection((await run('Definition', uri, warning.range.start))[0]).isEqual(outline[1].selectionRange))
 
   await edit(outline[4].selectionRange, sample.repair)
   await waitFor(() => diagnostics(doc).some(d => codeOf(d) === 'duplicate-claim'), 'Expected a duplicate heading warning')
@@ -205,7 +211,7 @@ async function exerciseRangeRepair(doc, edit) {
   assert.ok(previews.some(h => h.contents.some(item => item.value.replaceAll('&nbsp;', ' ').includes(lens))))
   const defs = await run('Definition', doc.uri, interval.end)
   assert.equal(defs.length, 1)
-  assert.ok(defs[0].range.isEqual(outline[2].selectionRange))
+  assert.ok(targetSelection(defs[0]).isEqual(outline[2].selectionRange))
   const middle = await run('Reference', doc.uri, outline[1].selectionRange.start)
   assert.ok(middle.some(loc => loc.range.isEqual(interval)))
   const last = await run('Reference', doc.uri, outline[2].selectionRange.start)
@@ -235,7 +241,7 @@ async function exerciseDigitWidths(doc, edit) {
   await edit(range, suggestion.insertText)
   const targets = await run('Definition', doc.uri, caret.translate(0, 3))
   assert.equal(targets.length, 1)
-  assert.equal(doc.getText(targets[0].range), '１２３')
+  assert.equal(doc.getText(targetSelection(targets[0])), '１２３')
   assert.ok(doc.lineAt(1).text.includes('請求項1２３【請求項３】'))
 }
 
@@ -254,7 +260,7 @@ async function exerciseWrappedLinks(doc, edit) {
   const wrapped = new vscode.Position(5, 2)
   const definitions = await run('Definition', doc.uri, wrapped)
   assert.equal(definitions.length, 1)
-  assert.ok(definitions[0].range.isEqual(symbols[1].selectionRange))
+  assert.ok(targetSelection(definitions[0]).isEqual(symbols[1].selectionRange))
   const choices = await run('CompletionItem', doc.uri, wrapped)
   assert.ok(choices.items.some(i => i.label === sample.second && i.insertText === sample.repair))
 }
@@ -449,6 +455,31 @@ async function checkScheme() {
   }
 }
 
+// The claim tree, highlights, folds and selections come from this server.
+async function exerciseStructure(doc, warning, outline) {
+  const text = range => doc.getText(range)
+  const two = outline[1].selectionRange
+  const marks = await vscode.commands.executeCommand('vscode.executeDocumentHighlights', doc.uri, two.start)
+  assert.deepEqual(marks.map(item => [text(item.range), item.kind]),
+    [['２', vscode.DocumentHighlightKind.Write], [sample.range, vscode.DocumentHighlightKind.Read]])
+  const folds = await run('FoldingRange', doc.uri)
+  for (const claim of outline) {
+    assert.ok(folds.some(fold => fold.start === claim.range.start.line && fold.end === claim.range.end.line), claim.name)
+  }
+  const [grown] = await run('SelectionRange', doc.uri, [warning.range.start])
+  const steps = []
+  for (let step = grown; step; step = step.parent) steps.push(text(step.range))
+  for (const step of [sample.missing, '請求項９', text(outline[4].range), doc.getText()]) assert.ok(steps.includes(step), step)
+  const [item] = await vscode.commands.executeCommand('vscode.prepareCallHierarchy', doc.uri, two.start)
+  assert.equal(item.name, sample.second)
+  const incoming = await vscode.commands.executeCommand('vscode.provideIncomingCalls', item)
+  assert.deepEqual(incoming.map(call => call.from.name), ['請求項４'])
+  assert.deepEqual(incoming[0].fromRanges.map(text), [sample.range])
+  const outgoing = await vscode.commands.executeCommand('vscode.provideOutgoingCalls', incoming[0].from)
+  assert.deepEqual(outgoing.map(call => call.to.name), ['請求項１', '請求項２', '請求項３'])
+  assert.ok(outgoing.every(call => call.to.uri.toString() === doc.uri.toString()))
+}
+
 async function openExamples(extension, folder) {
   const uris = new Set()
   const original = fs.readFileSync(path.join(folder, 'dew.jppat'), 'utf8')
@@ -468,6 +499,7 @@ async function openExamples(extension, folder) {
     const warning = diagnostics(doc)[0]
     assert.equal(warning.source, 'heme-jp-patent')
     assert.equal(doc.getText(warning.range), sample.missing)
+    await exerciseStructure(doc, warning, outline)
     await exerciseQuickFix(doc, warning, outline)
   }
 }
@@ -504,9 +536,21 @@ async function exerciseSpecification(folder) {
   const main = token(doc, '１０μｍ以上３０μｍ未満')
   assert.match(await specHover(doc, main), /上限を含まない/)
   const example = token(doc, '１８０００ｎｍ')
+  const wholeDoc = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length))
+  const hints = await run('InlayHint', doc.uri, wholeDoc)
+  assert.equal(hints.length, 1)
+  assert.ok(hints[0].position.isEqual(example.end))
+  assert.equal(hints[0].paddingLeft, true)
+  assert.equal(hints[0].label.length, 1)
+  assert.equal(hints[0].label[0].value, '= 18 μm')
+  assert.ok(hints[0].label[0].location.range.isEqual(main) && hints[0].label[0].location.uri.toString() === doc.uri.toString())
+  assert.match(hints[0].label[0].tooltip, /膜厚の基本範囲.*範囲内/)
+  assert.equal((await run('InlayHint', doc.uri, new vscode.Range(0, 0, 5, 0))).length, 0)
   const defs = await run('Definition', doc.uri, example.start)
   assert.equal(defs.length, 1)
-  assert.ok(defs[0].range.isEqual(main))
+  assert.ok(targetSelection(defs[0]).isEqual(main))
+  assert.ok(defs[0].targetRange?.isEqual(token(doc, '膜厚は１０μｍ以上３０μｍ未満')))
+  assert.ok(defs[0].originSelectionRange?.isEqual(example))
   const refs = await run('Reference', doc.uri, main.start)
   assert.ok(refs.some(item => item.range.isEqual(example)))
   assert.ok(refs.every(item => item.uri.toString() === doc.uri.toString()))
@@ -531,16 +575,18 @@ async function exerciseSpecification(folder) {
   const matches = await run('Definition', doc.uri, copper.start)
   assert.equal(matches.length, 3)
   for (const match of matches) {
-    assert.equal(match.uri.toString(), doc.uri.toString())
-    assert.equal(doc.getText(match.range), '銅')
-    assert.ok(match.range.start.isAfter(copper.start))
-    const [source] = await run('Definition', doc.uri, match.range.start)
-    assert.ok(source.range.isEqual(copper))
+    assert.equal(targetUri(match).toString(), doc.uri.toString())
+    assert.equal(doc.getText(targetSelection(match)), '銅')
+    assert.equal(doc.getText(match.targetRange), '金属は銅である')
+    assert.ok(targetSelection(match).start.isAfter(copper.start))
+    const [source] = await run('Definition', doc.uri, targetSelection(match).start)
+    assert.ok(targetSelection(source).isEqual(copper))
+    assert.ok(source.targetRange?.isEqual(token(doc, '金属としては、例えば、銅、アルミニウム及びチタンが挙げられる')))
   }
   assert.equal((await run('Reference', doc.uri, cue.start)).length, 7)
   const titanium = token(doc, 'チタン')
   assert.equal((await run('Definition', doc.uri, titanium.start)).length, 0)
-  assert.ok(await editor.edit(change => change.replace(matches[0].range, 'チタン')))
+  assert.ok(await editor.edit(change => change.replace(targetSelection(matches[0]), 'チタン')))
   assert.match(await specHover(doc, titanium), /実施例１/)
   assert.equal((await run('Definition', doc.uri, titanium.start)).length, 1)
   await vscode.commands.executeCommand('undo')

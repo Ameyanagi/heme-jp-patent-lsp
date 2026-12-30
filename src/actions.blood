@@ -4,16 +4,19 @@ priv fn quick_fixes(mut session: Session, ctx: heme.Context, selection: heme.Ran
     -> heme.Answer<Vec<heme.CodeAction>> {
     let doc = ctx.document
     let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Empty }
-    if !request.allows("quickfix") { return .Value([]) }
+    if !request.allows("quickfix") || !ctx.supports_action_edits() { return .Value([]) }
     // A client's diagnostic hints may be stale or from another extension.
     // Use the latest published warning and only the selected number.
     let choices = repair_candidates(doc, draft, selection)
     let actions: Vec<heme.CodeAction> = []
     for choice in move choices {
+        // An editor without annotation support receives the plain edit.
+        let edit = heme.WorkspaceEdit.new()
+        edit.add_annotated(doc, move [move choice.edit], choice.note)
         actions.push(heme.CodeAction {
             title: move choice.title
             diagnostics: [move choice.warning]
-            edit: doc.edits(move [move choice.edit])
+            edit
             is_preferred: false
         })
     }

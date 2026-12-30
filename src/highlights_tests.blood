@@ -1,0 +1,105 @@
+namespace jppatentls
+
+priv fn marked(items: Vec<heme.DocumentHighlight>, doc: heme.Document) -> str {
+    let out = ""
+    for item in items {
+        let a = doc.offset_at(item.range.start) ?? 0
+        let z = doc.offset_at(item.range.end) ?? 0
+        let kind = match item.kind { .Some(.Write) => "W", .Some(.Read) => "R", .Some(.Text) => "T", _ => "?" }
+        out.push("$kind${item.range.start.line}:${doc.text()[a..z]} ")
+    }
+    out
+}
+
+test "a claim highlights its headings and every explicit or implied citation in each encoding" {
+    let text = "【請求項１】灯。\r\n【請求項２】💧請求項1の灯。\r\n【請求項３】台。\r\n【請求項４】請求項１～３のいずれか、又は請求項２の灯。\r\n【請求項５】特許文献１の請求項２に記載の灯。"
+    for encoding in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding, profile })?
+            let uri = "untitled:marks"
+            c.open(uri, JP_LANGUAGE, text)?
+            let doc = snapshot(text.clone(), encoding, 1)
+            let draft = parse(doc)
+            let two = c.document_highlight(uri, draft.claims[1].heading.range.start)?.get()?
+            assert marked(two, doc) == "W1:２ R3:１～３ R3:２ "
+            let one = c.document_highlight(uri, draft.links[0].first.range.end)?.get()?
+            assert marked(one, doc) == "W0:１ R1:1 R3:１ "
+            let three = c.document_highlight(uri, draft.links[1].last.range.start)?.get()?
+            assert marked(three, doc) == "W2:３ R3:３ "
+            // The same spans as Find All References with declarations.
+            let uses = c.references(uri, position: draft.links[0].first.range.start, include_declaration: true)?.get()?
+            assert uses.len() == one.len()
+            for i in 0..uses.len() { assert uses[i].range == one[i].range }
+            let external = c.find_nth(uri, "２", 2)?
+            assert external.start.line == 4 && c.document_highlight(uri, external.start)?.is_none()
+            assert c.document_highlight(uri, heme.Position { line: 0, character: 0 })?.is_none()
+            c.shutdown()?
+        }
+    }
+}
+
+test "duplicate, missing, reversed and cancelled claims highlight only what is printed" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:odd"
+    for (text, needle, expected) in [
+        ("【請求項１】灯。\n【請求項1】台。\n【請求項２】請求項１の灯。", "請求項１の", "W0:１ W1:1 R2:１ "),
+        ("【請求項１】灯。\n【請求項２】請求項９、又は９の灯。", "請求項９", "R1:９ R1:９ "),
+        ("【請求項１】灯。\n【請求項２】台。\n【請求項３】請求項３～１の灯。", "請求項１】", "W0:１ R2:１ "),
+        ("【請求項１】（削除）\n【請求項２】請求項１の灯。", "請求項１】", "W0:１ R1:１ "),
+        ("【請求項１】灯。\n【請求項２】請求項１及び\n　１の灯。", "請求項１及", "W0:１ R1:１ R2:１ "),
+        ("【請求項１】灯。\n【請求項２】請求項１および２０～３０℃の灯。", "請求項１お", "W0:１ R1:１ ")
+    ] {
+        c.open(uri, JP_LANGUAGE, text)?
+        let doc = snapshot(text.clone(), .Utf16, 1)
+        let at = c.find(uri, needle)?.start
+        at.character += 3
+        assert marked(c.document_highlight(uri, at)?.get()?, doc) == expected
+        c.close(uri)?
+        assert c.document_highlight(uri, at)?.is_none()
+    }
+    c.shutdown()?
+}
+
+test "measurements and listed materials match the references of the same draft" {
+    let text = "【書類名】明細書\n【発明を実施するための形態】\n膜厚は１０μｍ以上３０μｍ以下、好ましくは１２μｍ以上２０μｍ以下である。\n溝幅は１ｍｍ以上２ｍｍ以下である。\n金属としては、例えば、銅及びチタンが挙げられる。\n【実施例１】\n金属は銅である。膜厚は１８０００ｎｍである。\n【比較例１】\n金属は銅である。膜厚は４０μｍである。\n【書類名】特許請求の範囲\n【請求項１】膜厚が１０μｍ以上３０μｍ以下である板。"
+    for encoding in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding })?
+        c.open("untitled:other", JP_LANGUAGE, text)?
+        let uri = "untitled:spec"
+        c.open(uri, JP_LANGUAGE, text)?
+        let doc = snapshot(text.clone(), encoding, 1)
+        for (needle, expected) in [
+            ("好ましくは", "W2:１０μｍ以上３０μｍ以下 R2:１２μｍ以上２０μｍ以下 R6:１８０００ｎｍ R8:４０μｍ R10:１０μｍ以上３０μｍ以下 "),
+            ("１８０００ｎｍ", "W2:１０μｍ以上３０μｍ以下 R2:１２μｍ以上２０μｍ以下 R6:１８０００ｎｍ R8:４０μｍ R10:１０μｍ以上３０μｍ以下 "),
+            ("溝幅", "W3:１ｍｍ以上２ｍｍ以下 "),
+            ("銅及び", "W4:銅 R6:銅 R8:銅 "),
+            ("チタン", "W4:チタン "),
+            ("例えば", "W4:銅 W4:チタン R6:銅 R8:銅 ")
+        ] {
+            let at = c.find(uri, needle)?.start
+            let items = c.document_highlight(uri, at)?.get()?
+            assert marked(items, doc) == expected
+            let uses = c.references(uri, position: at, include_declaration: true)?.get()?
+            assert uses.len() == items.len()
+            for i in 0..uses.len() { assert uses[i].uri == uri && uses[i].range == items[i].range }
+        }
+        c.shutdown()?
+    }
+}
+
+test "another draft, a US filename or another language never contributes a highlight" {
+    let c = heme.TestClient.new(move server()?)?
+    c.open("untitled:a", JP_LANGUAGE, "【請求項１】灯。\n【請求項２】請求項１の灯。")?
+    c.open("untitled:b", JP_LANGUAGE, "【請求項２】請求項１の台。")?
+    let at = c.find("untitled:b", "請求項１")?.start
+    at.character += 3
+    let items = c.document_highlight("untitled:b", at)?.get()?
+    assert items.len() == 1 && items[0].kind == .Some(.Read) && items[0].range.start == at
+    for (uri, language) in [("file:///x.uspat", JP_LANGUAGE), ("file:///x.jppat", "plaintext")] {
+        c.open(uri, language, "【請求項１】灯。")?
+        let caret = heme.Position { line: 0, character: 4 }
+        assert c.document_highlight(uri, caret)?.is_none() && c.folding_range(uri)?.is_none()
+        assert c.selection_range(uri, [caret])?.is_none() && c.prepare_call_hierarchy(uri, caret)?.is_none()
+    }
+    c.shutdown()?
+}

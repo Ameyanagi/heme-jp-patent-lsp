@@ -168,7 +168,86 @@ async function exerciseSpecification({ send, request, diagnostics }) {
   assert.equal(readFileSync(specFile, 'utf8'), spec)
 }
 
-test('Japanese drafts over stdio, including isolation, edits and undo', { timeout: 15000 }, async t => {
+// Compare the text behind each range. An exact range is checked elsewhere.
+function textAt(text, { start, end }) {
+  const lines = text.split(/\r\n?|\n/)
+  if (start.line === end.line) return lines[start.line].slice(start.character, end.character)
+  return [lines[start.line].slice(start.character), ...lines.slice(start.line + 1, end.line),
+    lines[end.line].slice(0, end.character)].join('\n')
+}
+
+// The claim tree, folds, highlights and selections of the bundled examples.
+async function exerciseStructure({ send, request, diagnostics }) {
+  const spec = readFileSync(path.join(root, 'examples/collector.jppat'), 'utf8')
+  const other = { uri: 'untitled:other-structure.jppat' }
+  const drafts = { dew: example, collector: spec }
+  // A second draft with the same numbers must never join the results.
+  send('textDocument/didOpen', { textDocument: { ...other, languageId: language, version: 1, text: '【請求項１】灯。\n【請求項９】請求項１～５の灯。' } })
+  await diagnostics(other.uri, 1)
+  for (const [name, text] of Object.entries(drafts)) {
+    const textDocument = { uri: `untitled:${name}-structure.jppat` }
+    const query = (method, params) => request('textDocument/' + method, { textDocument, ...params })
+    send('textDocument/didOpen', { textDocument: { ...textDocument, languageId: language, version: 1, text } })
+    await diagnostics(textDocument.uri, 1)
+    const folds = await query('foldingRange')
+    const line = fragment => tokenRange(text, fragment).start.line
+    const folded = (first, last) => folds.some(fold => fold.startLine === line(first) && fold.endLine === line(last))
+    assert.ok(folds.every(fold => fold.startLine < fold.endLine))
+    if (name === 'collector') {
+      assert.ok(folded('【書類名】明細書', '３０　被膜') && folded('【書類名】特許請求の範囲', '前記膜厚が１７μｍ以上'))
+      assert.ok(folded('【実施例１】', '金属は銅である') && folded('【比較例１】', '膜厚は３０μｍである'))
+      assert.ok(folded('【書類名】要約書', '【選択図】') && folded('【請求項１】', '親水性の被膜とを備える'))
+      assert.deepEqual(folds.at(-1), { startLine: 0, endLine: 1, kind: 'comment' })
+      const thickness = await query('documentHighlight', { position: tokenRange(text, '１８０００ｎｍ').start })
+      assert.ok(thickness.length > 5)
+      assert.deepEqual(thickness.filter(item => item.kind === 3).map(item => textAt(text, item.range)), ['１０μｍ以上３０μｍ未満'])
+      assert.equal(thickness.filter(item => item.kind === 2).length, thickness.length - 1)
+      const copper = await query('documentHighlight', { position: tokenRange(text, '銅').start })
+      assert.deepEqual(copper.map(item => [textAt(text, item.range), item.kind]), [['銅', 3], ['銅', 2], ['銅', 2], ['銅', 2]])
+      const lines = text.split(/\r\n?|\n/)
+      const wholeRange = { start: { line: 0, character: 0 }, end: { line: lines.length - 1, character: lines.at(-1).length } }
+      const hints = await query('inlayHint', { range: wholeRange })
+      assert.equal(hints.length, 1)
+      const nm = tokenRange(text, '１８０００ｎｍ')
+      assert.deepEqual(hints[0].position, nm.end)
+      assert.equal(hints[0].paddingLeft, true)
+      assert.equal(hints[0].label.length, 1)
+      assert.equal(hints[0].label[0].value, '= 18 μm')
+      assert.deepEqual(hints[0].label[0].location, { uri: textDocument.uri, range: tokenRange(text, '１０μｍ以上３０μｍ未満') })
+      assert.match(hints[0].label[0].tooltip, /膜厚の基本範囲.*範囲内/)
+      assert.deepEqual(await query('inlayHint', { range: { start: { line: 0, character: 0 }, end: { line: 5, character: 0 } } }), [])
+      const [grown] = await query('selectionRange', { positions: [tokenRange(text, '１８０００ｎｍ').start] })
+      const steps = []
+      for (let step = grown; step; step = step.parent) steps.push(textAt(text, step.range))
+      assert.deepEqual(steps.slice(0, 3), ['１８０００', '１８０００ｎｍ', '膜厚は１８０００ｎｍ'])
+      assert.ok(steps.some(step => step.startsWith('【実施例２】') && step.endsWith('実施例１と同じとする。')))
+      assert.ok(steps.at(-1).startsWith('# 架空の発明'))
+    } else {
+      const outline = await query('documentSymbol')
+      const two = outline[1].selectionRange
+      const marks = await query('documentHighlight', { position: two.start })
+      assert.deepEqual(marks.map(item => [textAt(text, item.range), item.kind]), [['２', 3], ['１～３', 2]])
+      const [item] = await query('prepareCallHierarchy', { position: two.start })
+      assert.equal(item.name, '請求項２')
+      assert.deepEqual(item.selectionRange, two)
+      const incoming = await request('callHierarchy/incomingCalls', { item })
+      assert.deepEqual(incoming.map(call => call.from.name), ['請求項４'])
+      assert.deepEqual(incoming[0].fromRanges, [tokenRange(text, '１～３')])
+      const outgoing = await request('callHierarchy/outgoingCalls', { item: incoming[0].from })
+      assert.deepEqual(outgoing.map(call => call.to.name), ['請求項１', '請求項２', '請求項３'])
+      assert.ok(outgoing.every(call => call.to.uri === textDocument.uri))
+      assert.equal(await query('prepareCallHierarchy', { position: tokenRange(text, '９').start }), null)
+      const dewLines = text.split(/\r\n?|\n/)
+      assert.deepEqual(await query('inlayHint', { range: { start: { line: 0, character: 0 }, end: { line: dewLines.length - 1, character: dewLines.at(-1).length } } }), [])
+      send('textDocument/didClose', { textDocument })
+      await diagnostics(textDocument.uri, 1)
+      assert.equal(await request('callHierarchy/incomingCalls', { item }), null)
+    }
+  }
+}
+
+// One server process per test. The capabilities resemble a small editor.
+async function start(t, features = {}) {
   const child = spawn(binary, [], { cwd: path.dirname(binary) })
   t.after(() => { if (child.exitCode === null) child.kill() })
   const closed = once(child, 'close')
@@ -204,11 +283,12 @@ test('Japanese drafts over stdio, including isolation, edits and undo', { timeou
     processId: process.pid, rootUri: null,
     capabilities: {
       general: { positionEncodings: ['utf-16'] },
-      workspace: { workspaceEdit: { documentChanges: true } },
+      workspace: { workspaceEdit: { documentChanges: true, ...features.workspaceEdit } },
       textDocument: {
         publishDiagnostics: { versionSupport: true, relatedInformation: true },
         documentSymbol: { hierarchicalDocumentSymbolSupport: true },
-        codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } }, isPreferredSupport: true }
+        codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } }, isPreferredSupport: true, ...features.codeAction },
+        ...features.textDocument
       }
     }
   })
@@ -218,6 +298,21 @@ test('Japanese drafts over stdio, including isolation, edits and undo', { timeou
     ['項', 'ま', 'ら', '好', 'え', '挙', '発', '明', '下', '実'])
   assert.deepEqual(init.capabilities.codeActionProvider.codeActionKinds, ['quickfix'])
   send('initialized', {})
+
+  async function finish() {
+    assert.equal(await request('shutdown', null), null)
+    send('exit')
+    child.stdin.end()
+    assert.ok((await replies.next()).done)
+    assert.deepEqual(await closed, [0, null])
+    assert.equal(readFileSync(file, 'utf8'), example)
+  }
+  return { init, send, request, diagnostics, finish }
+}
+
+test('Japanese drafts over stdio, including isolation, edits and undo', { timeout: 15000 }, async t => {
+  const { init, send, request, diagnostics, finish } = await start(t)
+  assert.equal(init.capabilities.documentSymbolProvider, true)
 
   const range = tokenRange(example, '９')
   const context = { diagnostics: [], only: ['quickfix'] }
@@ -287,10 +382,54 @@ test('Japanese drafts over stdio, including isolation, edits and undo', { timeou
 
   await exerciseCitationScope({ send, request, diagnostics })
   await exerciseSpecification({ send, request, diagnostics })
-  assert.equal(await request('shutdown', null), null)
-  send('exit')
-  child.stdin.end()
-  assert.ok((await replies.next()).done)
-  assert.deepEqual(await closed, [0, null])
-  assert.equal(readFileSync(file, 'utf8'), example)
+  await exerciseStructure({ send, request, diagnostics })
+  await finish()
+})
+
+// The language client in VS Code offers both annotations and pull requests.
+// Expect one described edit and no second source of the same warnings.
+test('A described Quick Fix and pushed warnings for a modern editor', { timeout: 15000 }, async t => {
+  const { init, send, request, diagnostics, finish } = await start(t, {
+    workspaceEdit: { changeAnnotationSupport: { groupsOnLabel: true } },
+    codeAction: { honorsChangeAnnotations: true },
+    textDocument: {
+      diagnostic: { dynamicRegistration: true, relatedDocumentSupport: true },
+      documentSymbol: { hierarchicalDocumentSymbolSupport: true, labelSupport: true },
+      definition: { linkSupport: true },
+      hover: { contentFormat: ['markdown', 'plaintext'] }
+    }
+  })
+  assert.deepEqual(init.capabilities.documentSymbolProvider, { label: '特許請求の範囲' })
+  assert.deepEqual(init.capabilities.inlayHintProvider, {})
+  assert.equal(init.capabilities.diagnosticProvider, undefined)
+  const uri = 'untitled:modern.jppat'
+  send('textDocument/didOpen', { textDocument: { uri, languageId: language, version: 1, text: example } })
+  const [warning] = await diagnostics(uri, 1)
+  const cite1 = tokenRange(example, '請求項１に記載')
+  const digit1 = { start: { line: cite1.start.line, character: cite1.start.character + 3 }, end: { line: cite1.start.line, character: cite1.start.character + 4 } }
+  const links = await request('textDocument/definition', { textDocument: { uri }, position: digit1.start })
+  assert.equal(links.length, 1)
+  assert.deepEqual(links[0].originSelectionRange, digit1)
+  assert.equal(links[0].targetUri, uri)
+  const outline = await request('textDocument/documentSymbol', { textDocument: { uri } })
+  assert.deepEqual(links[0].targetRange, outline[0].range)
+  assert.deepEqual(links[0].targetSelectionRange, outline[0].selectionRange)
+  const mdHover = await request('textDocument/hover', { textDocument: { uri }, position: digit1.start })
+  assert.equal(mdHover.contents.kind, 'markdown')
+  assert.match(mdHover.contents.value, /\*\*請求項１\*\*.*傾斜板/s)
+  const actions = await request('textDocument/codeAction', {
+    textDocument: { uri }, range: warning.range, context: { diagnostics: [warning], only: ['quickfix'] }
+  })
+  assert.equal(actions.length, 3)
+  for (const [i, { edit }] of actions.entries()) {
+    const [[id, note], ...rest] = Object.entries(edit.changeAnnotations)
+    assert.equal(rest.length, 0)
+    assert.equal(note.label, '引用番号の変更')
+    assert.equal(note.description, `請求項９を請求項${'１２３'[i]}に変更。引用先は原文で確認してください。`)
+    assert.ok(!note.needsConfirmation)
+    assert.deepEqual(edit.documentChanges, [{
+      textDocument: { uri, version: 1 }, edits: [{ range: warning.range, newText: '１２３'[i], annotationId: id }]
+    }])
+  }
+  await finish()
 })

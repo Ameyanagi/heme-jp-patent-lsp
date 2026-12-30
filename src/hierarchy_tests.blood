@@ -1,0 +1,202 @@
+namespace jppatentls
+
+priv fn sites(doc: heme.Document, ranges: Vec<heme.Range>) -> str {
+    let out = ""
+    for range in ranges {
+        let a = doc.offset_at(range.start) ?? 0
+        let z = doc.offset_at(range.end) ?? 0
+        out.push("<${range.start.line}:${doc.text()[a..z]}>")
+    }
+    out
+}
+
+priv fn callers(mut c: heme.TestClient<Session>, item: heme.HierarchyItem) -> str fails { heme.TestError, std.NotFound } {
+    let calls = c.incoming_calls(item)?.get()?
+    let doc = c.workspace().documents.get(item.uri).get()?
+    let out = ""
+    for call in calls {
+        assert call.caller.uri == item.uri
+        out.push("${call.caller.name}${sites(doc, call.from_ranges)} ")
+    }
+    out
+}
+
+priv fn callees(mut c: heme.TestClient<Session>, item: heme.HierarchyItem) -> str fails { heme.TestError, std.NotFound } {
+    let calls = c.outgoing_calls(item)?.get()?
+    let doc = c.workspace().documents.get(item.uri).get()?
+    let out = ""
+    for call in calls {
+        assert call.callee.uri == item.uri
+        out.push("${call.callee.name}${sites(doc, call.from_ranges)} ")
+    }
+    out
+}
+
+// The number of the first heading or citation after the given text.
+priv fn claim_point(c: heme.TestClient<Session>, uri: str, lead: str) -> heme.Position fails { heme.TestError } {
+    c.find(uri, lead)?.end
+}
+
+test "the tree follows citations and intervals in both directions in every profile and encoding" {
+    let text = "【書類名】特許請求の範囲\r\n【請求項１】灯。\r\n【請求項２】💧請求項1の灯。\r\n【請求項３】台。\r\n【請求項４】請求項１～\r\n　３のいずれか、又は請求項２の灯。\r\n【請求項５】特許文献１の請求項１と請求項４の灯。"
+    for encoding in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding, profile })?
+            assert c.capabilities().call_hierarchy == .Some(true) && c.capabilities().type_hierarchy.is_none()
+            let uri = "file:///tree.jppat"
+            c.open(uri, JP_LANGUAGE, text)?
+            let two = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項２")?)?.get()?
+            assert two.len() == 1 && two[0].name == "請求項２" && two[0].uri == uri && two[0].kind == .Module
+            assert two[0].detail == .Some("💧請求項1の灯。") && two[0].tags.is_empty()
+            let draft = parse(snapshot(text.clone(), encoding, 1))
+            assert two[0].range == draft.claims[1].block && two[0].selection_range == draft.claims[1].heading.range
+            assert callers(mut c, two[0])? == "請求項４<4:１～\r\n　３><5:２> "
+            assert callees(mut c, two[0])? == "請求項１<2:1> "
+            // A citation prepares the claim it names.
+            let one = c.prepare_call_hierarchy(uri, draft.links[0].first.range.start)?.get()?
+            assert one.len() == 1 && one[0].name == "請求項１"
+            assert callers(mut c, one[0])? == "請求項２<2:1> 請求項４<4:１> "
+            assert callees(mut c, one[0])?.is_empty()
+            let four = c.incoming_calls(two[0])?.get()?
+            assert callees(mut c, four[0].caller)? == "請求項１<4:１> 請求項２<4:１～\r\n　３><5:２> 請求項３<5:３> "
+            assert callers(mut c, four[0].caller)? == "請求項５<6:４> "
+            let external = c.find(uri, "文献１の請求項１")?.end
+            assert c.prepare_call_hierarchy(uri, external)?.is_none()
+            c.shutdown()?
+        }
+    }
+}
+
+test "missing, cancelled, reversed and self-citing claims never invent a claim" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:odd"
+    c.open(uri, JP_LANGUAGE, "【請求項１】（削除）\n【請求項２】請求項１の灯。\n【請求項３】請求項１～９９９９９９の灯。\n【請求項４】請求項４～２の灯。\n【請求項５】請求項８の灯。")?
+    let gone = c.prepare_call_hierarchy(uri, claim_point(c, uri, "請求項８")?)?
+    assert gone.is_none()
+    let one = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項１")?)?.get()?
+    // A status label is only a text pattern, so the claim stays in the tree
+    // without a deprecation mark.
+    assert one[0].detail == .Some("（削除）") && one[0].tags.is_empty()
+    assert callers(mut c, one[0])? == "請求項２<1:１> 請求項３<2:１> "
+    let three = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項３")?)?.get()?
+    let all = "<2:１～９９９９９９>"
+    assert callees(mut c, three[0])? == "請求項１<2:１> 請求項２$all 請求項３$all 請求項４$all 請求項５$all "
+    // The interval covers its own claim and reads the same from both ends.
+    // A reversed interval links only the two numbers it prints.
+    assert callers(mut c, three[0])? == "請求項３$all "
+    let four = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項４")?)?.get()?
+    assert callees(mut c, four[0])? == "請求項２<3:２> 請求項４<3:４> "
+    let five = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項５")?)?.get()?
+    assert callees(mut c, five[0])?.is_empty()
+    c.shutdown()?
+}
+
+test "duplicate headings stay separate and keep their own citations" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:twice"
+    c.open(uri, JP_LANGUAGE, "【請求項１】灯。\n【請求項２】請求項１の灯。\n【請求項2】請求項３の台。\n【請求項３】請求項２の枠。")?
+    let both = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項３】請求項２")?)?.get()?
+    assert both.len() == 2 && both[0].selection_range.start.line == 1 && both[1].selection_range.start.line == 2
+    assert callees(mut c, both[0])? == "請求項１<1:１> " && callees(mut c, both[1])? == "請求項３<2:３> "
+    for item in both { assert callers(mut c, item)? == "請求項３<3:２> " }
+    let second = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項2")?)?.get()?
+    assert second.len() == 1 && second[0].selection_range == both[1].selection_range
+    let three = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項３")?)?.get()?
+    assert callees(mut c, three[0])? == "請求項２<3:２> 請求項２<3:２> "
+    // An edit above moves both. The number alone no longer names one.
+    c.change(uri, move [heme.TextEdit { range: heme.Range { start: heme.Position { line: 0, character: 0 },
+        end: heme.Position { line: 0, character: 0 } }, new_text: "\n" }])?
+    assert c.incoming_calls(both[1])?.is_none() && c.outgoing_calls(both[1])?.is_none()
+    c.shutdown()?
+}
+
+test "stale items are answered from the live draft or not at all" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:stale"
+    let text = "【請求項１】傾斜板と受け皿を備える灯。\n【請求項２】請求項１の灯。\n【請求項３】請求項２の灯。"
+    c.open(uri, JP_LANGUAGE, text)?
+    let two = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項２")?)?.get()?
+    // A moved claim keeps its number. Spans come from the current text.
+    c.replace(uri, "\n$text\n【請求項４】請求項１～３の灯。")?
+    assert callers(mut c, two[0])? == "請求項３<3:２> 請求項４<4:１～３> " && callees(mut c, two[0])? == "請求項１<2:１> "
+    c.replace(uri, text.replace("【請求項２】", "【請求項７】"))?
+    assert c.incoming_calls(two[0])?.is_none() && c.outgoing_calls(two[0])?.is_none()
+    // Heme refuses a range outside the current text before asking the service.
+    c.replace(uri, "【請求項２】灯。")?
+    assert (try c.outgoing_calls(two[0])) is .Err(.Rejected { code, .. }) && code == -32602
+    c.close(uri)?
+    assert c.incoming_calls(two[0])?.is_none() && c.outgoing_calls(two[0])?.is_none()
+    c.open(uri, "plaintext", text)?
+    assert c.incoming_calls(two[0])?.is_none()
+    c.shutdown()?
+}
+
+test "an altered or foreign item key cannot select a claim" {
+    let c = heme.TestClient.new(move server()?)?
+    let uri = "untitled:key"
+    c.open(uri, JP_LANGUAGE, "【請求項１】灯。\n【請求項２】請求項１の灯。")?
+    let one = c.prepare_call_hierarchy(uri, claim_point(c, uri, "【請求項１")?)?.get()?
+    let bare = heme.HierarchyItem.new("請求項１", .Module, heme.Location { uri: uri.clone(), range: one[0].range }, one[0].selection_range)
+    assert c.incoming_calls(bare)?.is_none()
+    let forged = bare.clone()
+    forged.set_data("１")
+    assert c.incoming_calls(forged)?.is_none()
+    forged.set_data(ClaimKey { claim: 9, version: 1 })
+    assert c.outgoing_calls(forged)?.is_none()
+    // The key decides, not a name or detail supplied by the client.
+    forged.set_data(ClaimKey { claim: 1, version: 1 })
+    forged.name = "請求項２"
+    assert callers(mut c, forged)? == "請求項２<1:１> "
+    forged.uri = "untitled:closed"
+    assert c.incoming_calls(forged)?.is_none()
+    c.shutdown()?
+}
+
+test "two open drafts never share an edge, even for the same numbers" {
+    let c = heme.TestClient.new(move server()?)?
+    c.open("untitled:a", JP_LANGUAGE, "【請求項１】灯。\n【請求項２】請求項１の灯。")?
+    c.open("untitled:b", JP_LANGUAGE, "【請求項１】台。\n【請求項３】請求項１及び２の台。")?
+    let a = c.prepare_call_hierarchy("untitled:a", claim_point(c, "untitled:a", "【請求項１")?)?.get()?
+    let b = c.prepare_call_hierarchy("untitled:b", claim_point(c, "untitled:b", "【請求項１")?)?.get()?
+    assert a[0].detail == .Some("灯。") && b[0].detail == .Some("台。")
+    assert callers(mut c, a[0])? == "請求項２<1:１> " && callers(mut c, b[0])? == "請求項３<1:１> "
+    // Claim 2 exists only in the other draft.
+    assert c.prepare_call_hierarchy("untitled:b", claim_point(c, "untitled:b", "１及び２")?)?.is_none()
+    let three = c.prepare_call_hierarchy("untitled:b", claim_point(c, "untitled:b", "【請求項３")?)?.get()?
+    assert callees(mut c, three[0])? == "請求項１<1:１> "
+    c.close("untitled:a")?
+    assert c.incoming_calls(a[0])?.is_none() && callers(mut c, b[0])? == "請求項３<1:１> "
+    // The same item redirected to a draft that lacks its claim.
+    let moved = three[0].clone()
+    moved.uri = "untitled:a"
+    c.open("untitled:a", JP_LANGUAGE, "【請求項１】灯。\n【請求項２】請求項１に記載の灯。")?
+    assert c.outgoing_calls(moved)?.is_none()
+    c.shutdown()?
+}
+
+test "one reply bounds repeated intervals fairly without dropping cited claims or order" {
+    let doc = snapshot("【請求項１】灯。\n【請求項２】台。\n【請求項３】枠。\n【請求項４】請求項１～３、１～３の灯。", .Utf16, 1)
+    let draft = parse(doc)
+    let cases: Vec<(u64, str)> = [
+        (0, ""),
+        (1, "請求項１=1 "),
+        (2, "請求項１=1 請求項２=1 "),
+        (3, "請求項１=1 請求項２=1 請求項３=1 "),
+        (4, "請求項１=2 請求項２=1 請求項３=1 "),
+        (5, "請求項１=2 請求項２=2 請求項３=1 "),
+        (MAX_CALL_SITES, "請求項１=2 請求項２=2 請求項３=2 "),
+    ]
+    for (limit, expected) in cases {
+        let shown = ""
+        for call in citations_from(doc, draft, 3, limit) { shown.push("${call.callee.name}=${call.from_ranges.len()} ") }
+        assert shown == expected
+    }
+    let skewed = snapshot("【請求項１】灯。\n【請求項２】台。\n【請求項３】枠。\n【請求項４】蓋。\n【請求項５】請求項１、１、１、１、１、２、３、４の灯。", .Utf16, 1)
+    let skewed_draft = parse(skewed)
+    let tight = ""
+    for call in citations_from(skewed, skewed_draft, 4, 4) { tight.push("${call.callee.name}=${call.from_ranges.len()} ") }
+    assert tight == "請求項１=1 請求項２=1 請求項３=1 請求項４=1 "
+    let extra = ""
+    for call in citations_from(skewed, skewed_draft, 4, 6) { extra.push("${call.callee.name}=${call.from_ranges.len()} ") }
+    assert extra == "請求項１=3 請求項２=1 請求項３=1 請求項４=1 "
+}

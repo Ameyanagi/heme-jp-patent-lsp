@@ -1,0 +1,48 @@
+namespace jppatentls
+
+// Find the unique governing base range for a measurement property.
+// If multiple base ranges exist for the same property in the specification,
+// the governing range is ambiguous so emit no conversion hint.
+priv fn governing_base(entries: Vec<MeasureEntry>, index: u64) -> Option<u64> {
+    let field = entries[index].field
+    let found: Option<u64> = .None
+    for i in 0..entries.len() {
+        let item = entries[i]
+        if item.field != field || item.role != .Description || item.tier != 0 { continue }
+        if !(item.value is .Interval) { continue }
+        if found.is_some() { return .None }
+        found = .Some(i)
+    }
+    found
+}
+
+priv fn inlay_hints(mut session: Session, ctx: heme.Context, requested: heme.Range, mut _client: heme.Client)
+    -> heme.Answer<Vec<heme.InlayHint>> {
+    let doc = ctx.document
+    let .Some(draft) = session.drafts.get_view(doc.uri()) else { return .Empty }
+    let hints: Vec<heme.InlayHint> = []
+    for i in 0..draft.measures.len() {
+        let entry = draft.measures[i]
+        let .Point(point) = entry.value else { continue }
+        // Heme rejects any hint outside the requested viewport range.
+        if !requested.touches(entry.range.end) { continue }
+        let .Some(base_index) = governing_base(draft.measures, i) else { continue }
+        let base = draft.measures[base_index]
+        let .Interval(bounds) = base.value else { continue }
+        if point.unit == bounds.lower.unit || point.unit == bounds.upper.unit { continue }
+        let .Some(converted) = in_range_unit(point, bounds) else { continue }
+        let status = relation_text(classify_quantity(bounds, point))
+        let tip = "${base.field}の基本範囲（${base.raw}・${base.range.start.line + 1}行目）の単位に換算（$status）"
+        let part = heme.InlayHintLabelPart {
+            value: "= $converted"
+            tooltip: .Some(.Text(move tip))
+            location: .Some(doc.location(base.range))
+        }
+        hints.push(heme.InlayHint {
+            position: entry.range.end
+            label: .Parts([move part])
+            padding_left: .Some(true)
+        })
+    }
+    .Value(move hints)
+}

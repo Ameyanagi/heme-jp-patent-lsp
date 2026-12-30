@@ -83,12 +83,15 @@ test "illustrations separate listing, numbered example, comparison and unmention
         let matches = illustration_definition(data, doc, copper).get()?
         assert matches.len() == 3
         for hit in matches {
-            assert hit.uri == doc.uri() && ill_span(doc, hit.range) == "銅"
-            let back = illustration_definition(data, doc, hit.range.start).get()?
-            assert back.len() == 1 && back[0].range == listed.range.get()?
-            let refs = illustration_links(data, doc, hit.range.end, true).get()?
+            assert hit.target_uri == doc.uri() && ill_span(doc, hit.target_selection_range) == "銅"
+            assert hit.target_range.contains_range(hit.target_selection_range)
+            assert hit.origin_selection_range == .Some(listed.range.get()?)
+            let back = illustration_definition(data, doc, hit.target_selection_range.start).get()?
+            assert back.len() == 1 && back[0].target_selection_range == listed.range.get()?
+            assert back[0].target_range.contains_range(back[0].target_selection_range)
+            let refs = illustration_links(data, doc, hit.target_selection_range.end, true).get()?
             assert refs.len() == 4
-            assert illustration_links(data, doc, hit.range.start, false).get()?.len() == 3
+            assert illustration_links(data, doc, hit.target_selection_range.start, false).get()?.len() == 3
         }
         let titanium = ill_point(doc, "チタン").get()?
         let unseen = illustration_hover(data, titanium).get()?
@@ -96,8 +99,8 @@ test "illustrations separate listing, numbered example, comparison and unmention
         assert illustration_definition(data, doc, titanium).get()?.is_empty()
         assert illustration_links(data, doc, titanium, true).get()?.len() == 1
         let aluminium = illustration_definition(data, doc, ill_point(doc, "アルミニウム及び").get()?).get()?
-        assert aluminium.len() == 1 && ill_span(doc, aluminium[0].range) == "アルミニウム"
-        let use = illustration_hover(data, aluminium[0].range.start).get()?
+        assert aluminium.len() == 1 && ill_span(doc, aluminium[0].target_selection_range) == "アルミニウム"
+        let use = illustration_hover(data, aluminium[0].target_selection_range.start).get()?
         assert use.text.contains("実施例２") && use.text.contains("金属") && use.text.contains("アルミニウム")
     }
 }
@@ -109,12 +112,12 @@ test "illustrations remain category-specific for repeated listings and compariso
     let data = illustrations(doc)
     let comparison = ill_point(doc, "銅である。\n【実施例").get()?
     let first = illustration_definition(data, doc, comparison).get()?
-    assert first.len() == 1 && first[0].range.start == ill_point(doc, "銅、アルミ").get()?
-    let title = illustration_hover(data, first[0].range.start).get()?.text
+    assert first.len() == 1 && first[0].target_selection_range.start == ill_point(doc, "銅、アルミ").get()?
+    let title = illustration_hover(data, first[0].target_selection_range.start).get()?.text
     assert title.contains("比較例１") && title.contains("実施例の記載なし") && !title.contains("例示のみ")
     assert illustration_links(data, doc, comparison, true).get()?.len() == 3
     let other = illustration_definition(data, doc, ill_point(doc, "銅又は銀").get()?).get()?
-    assert other.len() == 1 && other[0].range.start.line == 3
+    assert other.len() == 1 && other[0].target_selection_range.start.line == 3
 }
 
 test "illustrations handle wrapped alternatives and material names in all three negotiated encodings" {
@@ -128,9 +131,9 @@ test "illustrations handle wrapped alternatives and material names in all three 
             let first = illustration_hover(data, value).get()?
             assert ill_span(doc, first.range.get()?) == "アルミニウム"
             let def = illustration_definition(data, doc, value).get()?
-            assert def.len() == 1 && ill_span(doc, def[0].range) == "アルミニウム"
-            assert def[0].range.start.line == 6
-            let text = illustration_hover(data, def[0].range.start).get()?.text
+            assert def.len() == 1 && ill_span(doc, def[0].target_selection_range) == "アルミニウム"
+            assert def[0].target_selection_range.start.line == 6
+            let text = illustration_hover(data, def[0].target_selection_range.start).get()?.text
             assert text.contains("実施例1") && !text.contains("比較例")
         }
     }
@@ -145,7 +148,7 @@ test "illustrations keep exact qualified categories and exclude the final list m
         assert ill_span(doc, title.range.get()?) == "チタン"
         assert title.text.contains("基板の金属") && title.text.contains("実施例１")
         let sites = illustration_definition(data, doc, titanium).get()?
-        assert sites.len() == 1 && sites[0].range.start.line == 3
+        assert sites.len() == 1 && sites[0].target_selection_range.start.line == 3
     }
 }
 
@@ -178,8 +181,8 @@ test "illustrations keep both endpoints of a material wrapped inside a token" {
         let chosen = illustration_hover(data, point).get()?
         assert ill_span(doc, chosen.range.get()?) == metal
         let hit = illustration_definition(data, doc, point).get()?[0]
-        assert ill_span(doc, hit.range) == metal
-        assert hit.range.start.line == 4 && hit.range.end.line == 5
+        assert ill_span(doc, hit.target_selection_range) == metal
+        assert hit.target_selection_range.start.line == 4 && hit.target_selection_range.end.line == 5
     }
 }
 
@@ -192,7 +195,7 @@ test "illustrations avoid claim-only setup and preserve section boundaries" {
         let data = illustrations(combined)
         let copper = ill_point(combined, "銅、").get()?
         let supported = illustration_definition(data, combined, copper).get()?
-        assert supported.len() == 1 && supported[0].range.start.line == 4
+        assert supported.len() == 1 && supported[0].target_selection_range.start.line == 4
     }
 }
 

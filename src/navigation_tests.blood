@@ -3,7 +3,7 @@ namespace jppatentls
 priv const SYMBOLS: str = r#"{"jsonrpc":"2.0","id":"outline","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"file:///lamp.jppat"}}}"#
 
 test "outline preserves multiline ranges and selects just the heading digits" {
-    let app = server()
+    let app = server()?
     let init = app.handle(INIT)?
     let caps = std.json.Cursor.new(init[0]).field("result")?.field("capabilities")?
     assert caps.field("documentSymbolProvider")?.as_bool()?
@@ -20,7 +20,7 @@ test "outline preserves multiline ranges and selects just the heading digits" {
 }
 
 test "completion edits replace the existing number and keep surrounding prose" {
-    let app = server()
+    let app = server()?
     let _ = app.handle(INIT)?
     let _ = app.handle(READY)?
     let _ = app.handle(OPEN)?

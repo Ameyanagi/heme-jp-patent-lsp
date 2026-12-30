@@ -2,7 +2,7 @@ namespace jppatentls
 
 // Each choice replaces one complete token. The caller must supply the
 // current document and its matching, already diagnosed index.
-priv struct Repair { title: str, edit: heme.TextEdit, warning: heme.Diagnostic }
+priv struct Repair { title: str, note: heme.ChangeAnnotation, edit: heme.TextEdit, warning: heme.Diagnostic }
 priv const MAX_REPAIRS: u64 = 4
 
 priv fn selected_missing(draft: Draft, selection: heme.Range) -> Option<Mark> {
@@ -180,7 +180,13 @@ priv fn repair_candidates(doc: heme.Document, draft: Draft, selection: heme.Rang
         }
         let edit = heme.TextEdit { range: mark.range, new_text: digits(id, wide) }
         let warning = missing_warning(mark, .Some(source.heading.id))
-        result.push(Repair { title, edit, warning })
+        // Describe the edit in a preview without asking for confirmation.
+        // The author has already picked this one number from the menu.
+        let note = heme.ChangeAnnotation {
+            label: "引用番号の変更"
+            description: .Some("${label(mark.id)}を$nameに変更。引用先は原文で確認してください。")
+        }
+        result.push(Repair { title, note, edit, warning })
     }
     result
 }

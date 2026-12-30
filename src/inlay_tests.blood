@@ -1,0 +1,102 @@
+namespace jppatentls
+
+priv const INLAY_DRAFT: str = "【書類名】明細書\r\n【００１０】\r\n　膜厚は１０μｍ以上３０μｍ未満である。好ましくは１５μｍ以上２２μｍ以下である。\r\n【実施例１】\r\n　膜厚は１２μｍである。\r\n【実施例２】\r\n　💧膜厚は１８０００ｎｍである。\r\n【比較例１】\r\n　膜厚は０．０２８ｍｍである。\r\n【比較例２】\r\n　膜厚は０．０３０ｍｍである。\r\n【書類名】特許請求の範囲\r\n【請求項１】灯。\r\n【請求項２】請求項１に記載の灯。\r\n"
+
+priv fn doc_range(c: heme.TestClient<Session>, uri: str) -> heme.Range fails { std.NotFound } {
+    let doc = c.workspace().documents.get(uri).get()?
+    doc.range(0, doc.text().len()).get()?
+}
+
+priv fn line_span(c: heme.TestClient<Session>, uri: str, line: u64) -> heme.Range fails { std.NotFound } {
+    let doc = c.workspace().documents.get(uri).get()?
+    doc.line_range(line, 0, doc.line(line).get()?.len()).get()?
+}
+
+test "inlay hints appear only for unit conversions, stay inside the viewport, and jump to the base range" {
+    for encoding in [heme.Encoding.Utf8, .Utf16, .Utf32] {
+        for profile in [heme.TestProfile.Minimal, .Standard, .Modern] {
+            let c = heme.TestClient.with_options(move server()?, move heme.TestOptions { encoding, profile })?
+            assert c.capabilities().inlay_hint.is_some()
+            let uri = "untitled:inlay.jppat"
+            c.open(uri, JP_LANGUAGE, INLAY_DRAFT)?
+            let base = c.find(uri, "１０μｍ以上３０μｍ未満")?
+            let nm = c.find(uri, "１８０００ｎｍ")?
+            let mm_in = c.find(uri, "０．０２８ｍｍ")?
+            let mm_out = c.find(uri, "０．０３０ｍｍ")?
+            let hints = c.inlay_hint(uri, doc_range(c, uri)?)?.get()?
+            // Same-unit １２μｍ, intervals and claim references emit zero hints.
+            assert hints.len() == 3
+            assert hints[0].position == nm.end && hints[0].padding_left == .Some(true)
+            assert hints[1].position == mm_in.end && hints[1].padding_left == .Some(true)
+            assert hints[2].position == mm_out.end && hints[2].padding_left == .Some(true)
+            let labels: Vec<str> = []
+            for hint in hints {
+                assert hint.tooltip.is_none()
+                let .Parts(parts) = hint.label else { assert false; continue }
+                assert parts.len() == 1
+                assert parts[0].location is .Some(loc) && loc.uri == uri && loc.range == base
+                assert parts[0].tooltip is .Some(.Text(tip)) && tip.contains("膜厚の基本範囲") && tip.contains("3行目")
+                labels.push(parts[0].value.clone())
+            }
+            assert labels == ["= 18 μm", "= 28 μm", "= 30 μm"]
+            assert hints[0].label is .Parts(p0) && p0[0].tooltip is .Some(.Text(t0)) && t0.contains("範囲内")
+            assert hints[2].label is .Parts(p2) && p2[0].tooltip is .Some(.Text(t2)) && t2.contains("上限を含まない")
+            // Viewport filtering: a range touching only line 6 returns only the １８０００ｎｍ hint.
+            let subset = c.inlay_hint(uri, line_span(c, uri, 6)?)?.get()?
+            assert subset.len() == 1 && subset[0].position == nm.end
+            // A range before line 6 returns an empty list, never an error.
+            assert c.inlay_hint(uri, line_span(c, uri, 0)?)?.get()?.is_empty()
+            // Exact boundary: viewport ending right at nm.end still includes it via touches().
+            let edge = heme.Range { start: nm.end, end: nm.end }
+            let exact = c.inlay_hint(uri, edge)?.get()?
+            assert exact.len() == 1 && exact[0].position == nm.end
+            c.shutdown()?
+        }
+    }
+}
+
+test "inlay hints follow edits, preserve single-draft isolation and exclude conflicting files" {
+    let c = heme.TestClient.new(move server()?)?
+    let a = "untitled:a.jppat"
+    let b = "untitled:b.jppat"
+    c.open(a, JP_LANGUAGE, "【書類名】明細書\n膜厚は１０μｍ以上３０μｍ以下である。\n【実施例１】\n膜厚は１８０００ｎｍである。")?
+    // Draft B has no base range of its own; Draft A must never supply one.
+    c.open(b, JP_LANGUAGE, "【書類名】明細書\n【実施例１】\n膜厚は１８０００ｎｍである。")?
+    assert c.inlay_hint(a, doc_range(c, a)?)?.get()?.len() == 1
+    assert c.inlay_hint(b, doc_range(c, b)?)?.get()?.is_empty()
+    // Editing the example to the same unit removes the hint cleanly.
+    let target = c.find(a, "１８０００ｎｍ")?
+    c.change(a, move [heme.TextEdit { range: target, new_text: "１８μｍ" }])?
+    assert c.inlay_hint(a, doc_range(c, a)?)?.get()?.is_empty()
+    // Closed and conflicting .uspat documents return null.
+    c.close(a)?
+    assert c.inlay_hint(a, heme.Range { start: heme.Position { line: 0, character: 0 }, end: heme.Position { line: 0, character: 0 } })?.is_none()
+    let us = "file:///spec.uspat"
+    c.open(us, JP_LANGUAGE, "【書類名】明細書\n膜厚は１０μｍ以上３０μｍ以下である。\n【実施例１】\n膜厚は１８０００ｎｍである。")?
+    assert c.inlay_hint(us, heme.Range { start: heme.Position { line: 0, character: 0 }, end: heme.Position { line: 3, character: 0 } })?.is_none()
+    c.shutdown()?
+}
+
+test "inlay hints skip mixed-unit upper matches and ambiguous multiple base ranges" {
+    let c = heme.TestClient.new(move server()?)?
+    let mixed = "untitled:mixed.jppat"
+    c.open(mixed, JP_LANGUAGE, "【書類名】明細書\n膜厚は５００ｎｍ以上３μｍ以下である。\n【実施例１】\n膜厚は２μｍである。\n【実施例２】\n膜厚は６００ｎｍである。\n【実施例３】\n膜厚は０．００２ｍｍである。")?
+    let mixed_hints = c.inlay_hint(mixed, doc_range(c, mixed)?)?.get()?
+    let mm_pos = c.find(mixed, "０．００２ｍｍ")?.end
+    assert mixed_hints.len() == 1 && mixed_hints[0].position == mm_pos
+    assert mixed_hints[0].label is .Parts(mp) && mp.len() == 1 && mp[0].value == "= 2000 nm"
+
+    let amb = "untitled:ambiguous.jppat"
+    let two_bases = "【書類名】明細書\n【０００１】\n膜厚は１０μｍ以上３０μｍ以下である。\n幅は１ｍｍ以上５ｍｍ以下である。\n【０００２】\n膜厚は１ｍｍ以上３ｍｍ以下である。\n【実施例１】\n膜厚は１８０００ｎｍである。幅は２０００μｍである。"
+    c.open(amb, JP_LANGUAGE, two_bases)?
+    let amb_hints = c.inlay_hint(amb, doc_range(c, amb)?)?.get()?
+    let width_pos = c.find(amb, "２０００μｍ")?.end
+    // Conflicting base ranges for 膜厚 emit no hint, while the unique base for 幅 still does.
+    assert amb_hints.len() == 1 && amb_hints[0].position == width_pos
+    assert amb_hints[0].label is .Parts(wp) && wp.len() == 1 && wp[0].value == "= 2 mm"
+    // Removing the conflicting base range restores the 膜厚 hint.
+    let conflict = c.find(amb, "膜厚は１ｍｍ以上３ｍｍ以下である。")?
+    c.change(amb, move [heme.TextEdit { range: conflict, new_text: "" }])?
+    assert c.inlay_hint(amb, doc_range(c, amb)?)?.get()?.len() == 2
+    c.shutdown()?
+}
