@@ -123,6 +123,51 @@ async function exerciseCitationScope({ send, request, diagnostics }) {
   assert.equal(await query('completion', { position: blocked.range.start }), null)
 }
 
+async function exerciseSpecification({ send, request, diagnostics }) {
+  const specFile = path.join(root, 'examples/collector.jppat')
+  const spec = readFileSync(specFile, 'utf8')
+  const uri = 'untitled:collector.jppat'
+  const textDocument = { uri }
+  const query = (method, params) => request('textDocument/' + method, { textDocument, ...params })
+  let version = 1
+  const change = async (range, text) => {
+    send('textDocument/didChange', {
+      textDocument: { uri, version: ++version }, contentChanges: [{ range, text }]
+    })
+    return diagnostics(uri, version)
+  }
+  send('textDocument/didOpen', { textDocument: { uri, languageId: language, version, text: spec } })
+  assert.deepEqual(await diagnostics(uri, version), [])
+
+  const innermost = tokenRange(spec, 'さらに好ましくは')
+  const overview = await query('hover', { position: innermost.start })
+  assert.match(overview.contents.value, /１８０００ｎｍ.*18 μm.*範囲内/)
+
+  const parentLimit = tokenRange(spec, '２２μｍ以下')
+  const digits = { start: parentLimit.start, end: { line: parentLimit.start.line, character: parentLimit.start.character + 2 } }
+  const warnings = await change(digits, '１９')
+  assert.equal(warnings.length, 1)
+  assert.equal(warnings[0].code, 'preference-range')
+  assert.deepEqual(warnings[0].range, tokenRange(spec, '１７μｍ以上２０μｍ以下'))
+  assert.equal(warnings[0].relatedInformation.length, 1)
+  assert.deepEqual(await change(digits, '２２'), [])
+
+  const copper = tokenRange(spec, '銅')
+  const copperDefs = await query('definition', { position: copper.start })
+  assert.equal(copperDefs.length, 3)
+  assert.deepEqual(await query('definition', { position: copperDefs[0].range.start }), [{ uri, range: copper }])
+
+  assert.deepEqual(await change(innermost, 'さらに好'), [])
+  const caret = { line: innermost.start.line, character: innermost.start.character + 4 }
+  const list = await query('completion', { position: caret, context: { triggerKind: 2, triggerCharacter: '好' } })
+  assert.equal(list.items.length, 1)
+  assert.equal(list.items[0].textEdit.newText, 'さらに好ましくは')
+  assert.deepEqual(await change(list.items[0].textEdit.range, list.items[0].textEdit.newText), [])
+  send('textDocument/didClose', { textDocument })
+  assert.deepEqual(await diagnostics(uri, version), [])
+  assert.equal(readFileSync(specFile, 'utf8'), spec)
+}
+
 test('Japanese drafts over stdio, including isolation, edits and undo', { timeout: 15000 }, async t => {
   const child = spawn(binary, [], { cwd: path.dirname(binary) })
   t.after(() => { if (child.exitCode === null) child.kill() })
@@ -241,6 +286,7 @@ test('Japanese drafts over stdio, including isolation, edits and undo', { timeou
   }
 
   await exerciseCitationScope({ send, request, diagnostics })
+  await exerciseSpecification({ send, request, diagnostics })
   assert.equal(await request('shutdown', null), null)
   send('exit')
   child.stdin.end()

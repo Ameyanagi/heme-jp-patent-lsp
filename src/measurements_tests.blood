@@ -134,3 +134,30 @@ test "a dense draft has no partial measurement index" {
     let doc = heme.Document.new("untitled:probe", JP_LANGUAGE.clone(), 1, move text, .Utf16)
     assert measurements(doc).is_empty()
 }
+
+test "measurement scoping requires numbered example headings and respects inline boundaries" {
+    for heading in ["【実施例】", "【実施例１～２】", "（実施例１）を参照する。", "【実施例１】\n（参考例２）",
+        "【実施例１】\n前の記載。【評価方法】", "【実施例１】\n【実施例", "【実施例１】\n【要約】"] {
+        let doc = heme.Document.new("untitled:probe", JP_LANGUAGE.clone(), 1,
+            "【書類名】明細書\n$heading\n【００１２】\n膜厚は１２μｍである。", .Utf16)
+        assert measurements(doc).is_empty()
+    }
+    let mixed = "【書類名】明細書\n（実施例１）【００１２】膜厚は１２μｍであった。\n(比較例2)\n膜厚は３０μｍである。\n【書類名】特許請求の範囲【請求項１】膜厚が１０μｍ以上３０μｍ未満である板。【請求項２】膜厚が１７μｍ以上２０μｍ以下である板。\n【要約】\n膜厚は３０μｍ以上１０μｍ以下である。\n【明細書】\n【００２０】膜厚は１０μｍ以上３０μｍ未満である。"
+    let doc = heme.Document.new("untitled:probe", JP_LANGUAGE.clone(), 1, move mixed, .Utf16)
+    let entries = measurements(doc)
+    assert entries.len() == 5
+    assert entries[0].role == .Example && entries[0].source == "実施例１" && entries[0].raw == "１２μｍ"
+    assert entries[1].role == .Comparison && entries[1].source == "比較例2" && entries[1].raw == "３０μｍ"
+    assert entries[2].role == .Claim && entries[2].source == "請求項１"
+    assert entries[3].role == .Claim && entries[3].source == "請求項２"
+    assert entries[4].role == .Description && entries[4].source == "【００２０】"
+}
+
+test "detailed description excerpts without a document label still check reversed ranges" {
+    let uri = "untitled:detail.jppat"
+    let c = heme.TestClient.new(move server())?
+    c.open(uri, JP_LANGUAGE, "【発明の詳細な説明】\n【００１０】\n膜厚は３０μｍ以上１０μｍ以下である。")?
+    let warnings = c.diagnostics(uri).get()?.diagnostics
+    assert warnings.len() == 1 && warnings[0].code == .Some("empty-measure-range")
+    c.shutdown()?
+}

@@ -34,10 +34,11 @@ test "phrase completion distinguishes nested adverbs and preserves existing meas
     check_phrase(intro, "好ま", "１２μｍ以上２５μｍ以下、", "好ましくは", "好ましくは")
     check_phrase(middle, "より好", "１５μｍ以上２２μｍ以下、", "より好ましくは", "より好ましくは")
     for prefix in ["さら", "さらに好", "さらに好ましく"] {
-        for suffix in ["１７μｍ以上２０μｍ以下である。", "17μm以上20μm以下である。"] {
+        for suffix in ["１７μｍ以上２０μｍ以下である。", "17μm以上20μm以下である。", "−５℃以上２０℃以下である。", "-5℃以上20℃以下である。", "+5℃以上20℃以下である。"] {
             check_phrase(last, prefix, suffix, "さらに好ましくは", "さらに好ましくは")
         }
     }
+    assert phrase_at("$lastさらに好", "−板", .Invoked).is_none()
     check_phrase(last, "さらに好", "", "さらに好ましくは、", "さらに好ましくは、")
     let triggered = phrase_at("$lastさらに好", "１７μｍ以上２０μｍ以下である。", .Character("好"))
     assert triggered is .Some(list) && list.items.len() == 1 && list.items[0].label == "さらに好ましくは"

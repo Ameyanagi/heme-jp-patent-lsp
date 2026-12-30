@@ -11,7 +11,8 @@ priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> f
     draft.reported_missing = move report.missing
     let text = doc.text()
     draft.measures = if text.contains("明細書") || text.contains("好ましくは") ||
-        text.contains("実施例") || text.contains("比較例") || text.contains("【発明を実施") {
+        text.contains("実施例") || text.contains("比較例") || text.contains("【発明を実施") ||
+        text.contains("【発明の詳細な説明】") || text.contains("【実施形態") {
         measurements(doc)
     } else { [] }
     draft.examples = illustrations(doc)

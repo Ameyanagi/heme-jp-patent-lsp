@@ -40,38 +40,125 @@ priv fn tier_name(tier: u64) -> str {
     }
 }
 
-// Scope comes from the heading, not from a mention of an example in prose.
+priv fn numbered_example(title: str) -> Option<(MeasureRole, str)> from {} {
+    let comparison = title.starts_with("比較例")
+    if !comparison && !title.starts_with("実施例") { return .None }
+    let kind = if comparison { "比較例" } else { "実施例" }
+    let n = number(title, spaces(title, kind.len()))?
+    if spaces(title, n.end) != title.len() { return .None }
+    .Some((if comparison { .Comparison } else { .Example }, "$kind${title[n.start..n.end]}"))
+}
+
+// Scope comes from explicit headings, not from prose references to an example.
 priv fn measure_heading(mut state: MeasureScan, s: str, start: u64) -> u64 {
-    let bracket = s.matches_at(start, "【")
-    let paren = s.matches_at(start, "（実施例") || s.matches_at(start, "（比較例")
-    if !bracket && !paren { return start }
-    state.parent = .None
-    let close = if bracket { "】" } else { "）" }
-    let head = start + "【".len()
-    let .Ok(end) = try s.find_from(close, head) else { return s.len() }
-    let next = spaces(s, end + close.len())
-    let title: view str = s[head..end]
-    if title == "書類名" {
-        if s.matches_at(next, "明細書") { state.role = .Description; state.source = "明細書" }
-        else if s.matches_at(next, "特許請求の範囲") { state.role = .Claim; state.source = "特許請求の範囲" }
-        else { state.role = .Ignore }
-        return s.len()
+    let at = start
+    for _ in 0..3 {
+        if at >= s.len() { break }
+        if s.matches_at(at, "【") {
+            if character_placeholder(s[at..]) { break }
+            state.parent = .None
+            let head = at + "【".len()
+            let .Ok(end) = try s.find_from("】", head) else {
+                if state.role == .Example || state.role == .Comparison {
+                    state.role = .Description
+                    state.source = "明細書"
+                }
+                return s.len()
+            }
+            let next = spaces(s, end + "】".len())
+            let title: view str = s[head..end]
+            if title == "書類名" {
+                if s.matches_at(next, "明細書") {
+                    let after = spaces(s, next + "明細書".len())
+                    if after == s.len() || s.matches_at(after, "【") {
+                        state.role = .Description
+                        state.source = "明細書"
+                        at = after
+                        continue
+                    }
+                } else if s.matches_at(next, "特許請求の範囲") {
+                    let after = spaces(s, next + "特許請求の範囲".len())
+                    if after == s.len() || s.matches_at(after, "【") {
+                        state.role = .Claim
+                        state.source = "特許請求の範囲"
+                        at = after
+                        continue
+                    }
+                }
+                state.role = .Ignore
+                return s.len()
+            }
+            if title == "明細書" {
+                state.role = .Description
+                state.source = "明細書"
+                at = next
+                continue
+            }
+            if title == "特許請求の範囲" {
+                state.role = .Claim
+                state.source = "特許請求の範囲"
+                at = next
+                continue
+            }
+            if title == "要約" {
+                state.role = .Ignore
+                return s.len()
+            }
+            if state.role == .Ignore { return s.len() }
+            if title.len() > 96 { return s.len() }
+            if ill_paragraph(s, head) is .Some(after) {
+                if state.role == .Description { state.source = s[at..end + "】".len()].clone() }
+                at = after
+                continue
+            }
+            if heading(s, at) is .Some(h) {
+                state.role = .Claim
+                state.source = "請求項${s[h.number.start..h.number.end]}"
+                at = spaces(s, h.body)
+                continue
+            }
+            if numbered_example(title) is .Some((role, source)) {
+                state.role = role
+                state.source = source
+                at = next
+                continue
+            }
+            state.role = .Description
+            state.source = title.to_owned()
+            at = next
+            continue
+        }
+        let round = s.matches_at(at, "（")
+        if !round && !s.matches_at(at, "(") { break }
+        if state.role == .Ignore { return s.len() }
+        let close = if round { "）" } else { ")" }
+        let head = spaces(s, at + if round { "（".len() } else { 1 })
+        let .Ok(end) = try s.find_from(close, head) else { break }
+        let next = spaces(s, end + close.len())
+        if next != s.len() && !s.matches_at(next, "【") {
+            if state.role == .Example || state.role == .Comparison {
+                state.role = .Description
+                state.source = "明細書"
+                state.parent = .None
+            }
+            break
+        }
+        let title: view str = s[head..trimmed_end(s[..end])]
+        if numbered_example(title) is .Some((role, source)) {
+            state.parent = .None
+            state.role = role
+            state.source = source
+            at = next
+            continue
+        }
+        if state.role == .Example || state.role == .Comparison {
+            state.parent = .None
+            state.role = .Description
+            state.source = "明細書"
+        }
+        break
     }
-    if state.role == .Ignore { return s.len() }
-    if title.len() > 96 { return s.len() }
-    if digit(title, 0).is_some() {
-        if state.role == .Description { state.source = s[start..end + close.len()].clone() }
-    } else if title.starts_with("請求項") {
-        state.role = .Claim
-        state.source = title.to_owned()
-    } else if title.starts_with("比較例") || title.starts_with("実施例") {
-        state.role = if title.starts_with("比較例") { .Comparison } else { .Example }
-        state.source = title.to_owned()
-    } else {
-        state.role = .Description
-        state.source = title.to_owned()
-    }
-    next
+    at
 }
 
 priv fn property_start(s: str, end: u64) -> u64 {
@@ -123,7 +210,7 @@ priv fn signed_digit(s: str, at: u64) -> bool {
 // Only stop at a recognizable affirmative predicate. For example, a
 // value before ではない is not a measurement of that example.
 priv fn measure_predicate(s: str, at: u64) -> bool {
-    for tail in ["である", "であり", "であって", "とする", "とした", "とし", "とし得る",
+    for tail in ["である", "であった", "であり", "であって", "とする", "とした", "とし", "とし得る",
         "となる", "に設定した", "に調整した", "の範囲である"] {
         if !s.matches_at(at, tail) { continue }
         let after = spaces(s, at + tail.len())
@@ -171,12 +258,18 @@ priv fn stated_value(raw: str, role: MeasureRole) -> Option<StatedValue> {
     .None
 }
 
-priv fn measure_line(doc: heme.Document, mut cursor: heme.PositionCursor, line: u64, s: str,
-    mut state: MeasureScan, mut out: Vec<MeasureEntry>) {
-    let start = spaces(s, 0)
-    if start == s.len() { state.parent = .None; return }
-    let begin = measure_heading(mut state, s, start)
-    if state.role == .Ignore || begin == s.len() { return }
+priv fn next_inline_heading(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() {
+        let .Ok(found) = try s.find_from("【", at) else { return s.len() }
+        if !character_placeholder(s[found..]) { return found }
+        at = found + "【".len()
+    }
+    s.len()
+}
+
+priv fn measure_segment(doc: heme.Document, mut cursor: heme.PositionCursor, line: u64, s: str,
+    begin: u64, mut state: MeasureScan, mut out: Vec<MeasureEntry>) {
     let origin = doc.line_start(line) ?? 0
     let i = begin
     let prior_end = begin
@@ -192,7 +285,7 @@ priv fn measure_line(doc: heme.Document, mut cursor: heme.PositionCursor, line: 
         let .Some(value) = stated_value(raw, state.role) else { continue }
         let (tier, cue) = range_cue(s, i)
         let name_end = trimmed_end(s[..cue])
-        let name = property_start(s, name_end)
+        let name = std.num.max(begin, property_start(s, name_end))
         let field = ""
         let parent: Option<u64> = .None
         if tier == 0 {
@@ -217,6 +310,22 @@ priv fn measure_line(doc: heme.Document, mut cursor: heme.PositionCursor, line: 
         prior_end = end
     }
     if !range_connector(s[prior_end..]) { state.parent = .None }
+}
+
+priv fn measure_line(doc: heme.Document, mut cursor: heme.PositionCursor, line: u64, s: str,
+    mut state: MeasureScan, mut out: Vec<MeasureEntry>) {
+    let start = spaces(s, 0)
+    if start == s.len() { state.parent = .None; return }
+    let seg_start = measure_heading(mut state, s, start)
+    while seg_start < s.len() && out.len() <= MEASURE_LIMIT {
+        if state.role == .Ignore { return }
+        let seg_end = next_inline_heading(s, seg_start)
+        if seg_end > seg_start {
+            measure_segment(doc, mut cursor, line, s[..seg_end], seg_start, mut state, mut out)
+        }
+        if seg_end == s.len() { break }
+        seg_start = measure_heading(mut state, s, seg_end)
+    }
 }
 
 priv fn measurements(doc: heme.Document) -> Vec<MeasureEntry> from {} {
