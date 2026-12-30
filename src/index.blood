@@ -1,0 +1,232 @@
+namespace jppatentls
+
+priv const JP_LANGUAGE: str = "heme-patent-jp"
+priv const MAX_CLAIMS: u64 = 4096
+priv const MAX_LINKS: u64 = 16384
+
+// A link stores its two printed endpoints. Never allocate one entry per
+// number in a range such as 1–999999.
+@derive(Copy, Eq, Show)
+priv struct Mark { id: u64, range: heme.Range }
+
+@derive(Eq, Show)
+priv struct Link {
+    owner: u64
+    first: Mark
+    last: Mark
+    repeated: Option<Mark>
+}
+
+@derive(Eq, Show)
+priv struct Claim {
+    heading: Mark
+    block: heme.Range
+    reference_words: u64 = 0
+    preview: str = ""
+}
+
+priv struct Draft {
+    sectioned: bool = false
+    amendment_marker: bool = false
+    incomplete_heading: bool = false
+    claims: Vec<Claim> = []
+    first_claim: Map<u64, u64> = Map.new<u64, u64>()
+    ambiguous: Set<u64> = Set.new<u64>()
+    links: Vec<Link> = []
+    reported_missing: Vec<Mark> = []
+    limited: bool = false
+}
+
+priv fn record_id(mut draft: Draft, id: u64, index: u64) {
+    if draft.first_claim.contains(id) { let _ = draft.ambiguous.insert(id) }
+    else { draft.first_claim.insert(id, index) }
+}
+
+// Avoid repeatedly converting the same Unicode prefix of a long line.
+@derive(Copy)
+priv struct Columns {
+    line: u64
+    encoding: heme.Encoding
+    byte: u64 = 0
+    units: u64 = 0
+}
+
+priv fn Columns.advance(mut col: Columns, line: str, to: u64) -> heme.Position {
+    col.units += col.encoding.units(line[col.byte..to])
+    col.byte = to
+    heme.Position { line: col.line, character: col.units }
+}
+
+priv fn Columns.mark(mut col: Columns, line: str, n: Number) -> Mark {
+    let start = col.advance(line, n.start)
+    let end = col.advance(line, n.end)
+    Mark { id: n.id, range: heme.Range { start, end } }
+}
+
+// A claims marker may share a physical line with the first Japanese claim.
+// Carry the byte offset past the marker so all marks stay in source units.
+@derive(Copy)
+priv enum Section { Claims(u64), Other, Boundary, Body }
+
+priv fn jp_section_body(s: str) -> Option<u64> {
+    let lead = if s.starts_with("【書類名】") { spaces(s, "【書類名】".len()) } else { 0 }
+    let after = if s.matches_at(lead, "特許請求の範囲") { lead + "特許請求の範囲".len() }
+        else if s.starts_with("【特許請求の範囲】") { "【特許請求の範囲】".len() }
+        else { return .None }
+    let body = spaces(s, after)
+    if body == s.len() || s.matches_at(body, "【請求項") { return .Some(body) }
+    .None
+}
+
+priv fn section(s: str) -> Section {
+    if jp_section_body(s) is .Some(body) { return .Claims(body) }
+    if s.starts_with("【書類名】") { return .Other }
+    if s.starts_with("【") && !s.starts_with("【請求項") && !s.starts_with("【化") &&
+        !s.starts_with("【数") && !s.starts_with("【表") && !s.starts_with("【ステップ") { return .Boundary }
+    .Body
+}
+
+priv fn has_claims_section(doc: heme.Document) -> bool {
+    for i in 0..doc.line_count() {
+        let .Some(line) = doc.line(i) else { continue }
+        let s: view str = line[..comment_start(line)]
+        let start = spaces(s, 0)
+        if start < s.len() && section(s[start..trimmed_end(s)]) is .Claims(_) { return true }
+    }
+    false
+}
+
+priv fn excerpt(body: str) -> str {
+    bounded_excerpt(body, 140)
+}
+
+priv fn bounded_excerpt(body: str, limit: u64) -> str {
+    let start = spaces(body, 0)
+    let s: view str = body[start..].trim_end_view()
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end == s.len() { break }
+        end += std.text.scalar_len(s.byte(end))
+    }
+    if end == s.len() { return s.to_owned() }
+    "${s[..end]}…"
+}
+
+priv struct Reader {
+    active: bool = false
+    pending: Option<Slot> = .None
+    seen: Set<u64> = Set.new<u64>()
+}
+
+priv fn scan_links(mut draft: Draft, mut col: Columns, s: str, initial: Option<Slot>, owner: u64, mut reader: Reader) {
+    let step = initial
+    while step is .Some(slot) {
+        if slot.at == s.len() {
+            reader.pending = .Some(slot)
+            return
+        }
+        let .Some(n) = number(s, slot.at) else {
+            step = first_slot(s, slot.at)
+            continue
+        }
+        if slot.part == .First { reader.seen.clear() }
+        let mark = col.mark(s, n)
+        if slot.part == .Endpoint {
+            // A range separator can only follow a recorded first endpoint.
+            let index = draft.links.len() - 1
+            draft.links[index].last = mark
+            if mark.id != draft.links[index].first.id && !reader.seen.insert(mark.id) {
+                draft.links[index].repeated = .Some(mark)
+            }
+        } else {
+            if draft.links.len() >= MAX_LINKS { draft.limited = true; return }
+            let repeated: Option<Mark> = if reader.seen.insert(mark.id) { .None } else { .Some(mark) }
+            draft.links.push(Link { owner, first: mark, last: mark, repeated })
+        }
+        step = following_slot(s, slot, n.end)
+    }
+}
+
+priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut reader: Reader) {
+    let body = start
+    let wrapped: Option<Slot> = if reader.active && col.byte == 0 {
+        wrapped_slot(s, start, reader.pending)
+    } else { .None }
+    reader.pending = .None
+    if heading(s, start) is .Some(h) {
+        if draft.claims.len() >= MAX_CLAIMS {
+            draft.limited = true
+            return
+        }
+        let begin = col.advance(s, start)
+        let mark = col.mark(s, h.number)
+        let block = heme.Range { start: begin, end: mark.range.end }
+        let index = draft.claims.len()
+        record_id(mut draft, mark.id, index)
+        draft.claims.push(Claim { heading: mark, block })
+        reader.active = true
+        body = h.body
+    } else if s.matches_at(start, "【請求項") {
+        // A heading being typed could be the missing target. Do not attach
+        // it to the previous claim or suggest changing a reference to it.
+        draft.incomplete_heading = true
+        reader.active = false
+    }
+    if !reader.active { return }
+    let index = draft.claims.len() - 1
+    if draft.claims[index].preview.is_empty() { draft.claims[index].preview = excerpt(s[body..]) }
+    draft.claims[index].reference_words = reference_words(s, body, draft.claims[index].reference_words)
+    let owner = draft.claims[index].heading.id
+    let initial = if wrapped.is_some() { wrapped } else { first_slot(s, body) }
+    scan_links(mut draft, mut col, s, initial, owner, mut reader)
+    draft.claims[index].block.end = col.advance(s, s.len())
+}
+
+priv fn parse(doc: heme.Document) -> Draft {
+    let sectioned = has_claims_section(doc)
+    let draft = scan_lines(doc, 0, doc.line_count(), !sectioned)
+    draft.sectioned = sectioned
+    draft
+}
+
+// Both the complete parser and the edit path use this same state machine.
+priv fn scan_lines(doc: heme.Document, first: u64, after: u64, initially_enabled: bool) -> Draft {
+    let draft = Draft {}
+    let enabled = initially_enabled
+    let reader = Reader {}
+    for i in first..after {
+        let .Some(line) = doc.line(i) else { continue }
+        let s: view str = line[..comment_start(line)]
+        let start = spaces(s, 0)
+        if start == s.len() { reader.pending = .None; continue }
+        match section(s[start..trimmed_end(s)]) {
+            .Claims(body) => {
+                enabled = true
+                reader.active = false
+                start = spaces(s, start + body)
+                if start == s.len() { continue }
+            },
+            .Other => { enabled = false; reader.active = false; continue },
+            .Boundary => {
+                if enabled && jp_status(s[start..]) { draft.amendment_marker = true }
+                reader.active = false
+                continue
+            },
+            .Body => (),
+        }
+        if !enabled { continue }
+        let col = Columns { line: i, encoding: doc.encoding() }
+        // Japanese headings can start on the same line as the previous body.
+        while start < s.len() {
+            let from = start + std.text.scalar_len(s.byte(start))
+            let .Ok(next) = try s.find_from("【請求項", from) else { break }
+            segment(mut draft, mut col, s[..next], start, mut reader)
+            if draft.limited { break }
+            start = next
+        }
+        if !draft.limited { segment(mut draft, mut col, s, start, mut reader) }
+        if line.len() != s.len() { reader.pending = .None }
+        if draft.limited { return Draft { limited: true } }
+    }
+    draft
+}

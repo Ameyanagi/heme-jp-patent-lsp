@@ -1,0 +1,11 @@
+Package {
+    name: "jppatentls"
+    toolchain: "0.0.26"
+    entry: "jppatentls.main"
+    caps: [.Stdio]
+    deps: [Dep {
+        name: "heme"
+        source: .Git { url: "https://github.com/Ameyanagi/heme-lsp.git", rev: "94c77dfe032c06db47989317c92e3ddb7ee3a310", path: "heme" }
+        caps: [.Stdio]
+    }]
+}

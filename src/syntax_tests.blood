@@ -1,0 +1,28 @@
+namespace jppatentls
+
+test "headers accept mixed width, ideographic space and punctuation" {
+    assert heading("　【請求項　２3】レンズ", 3) is .Some(h) && h.number.id == 23 && h.body == 25
+    assert heading("【請求項 123456 】", 0) is .Some(h) && h.number.id == 123456
+    for text in ["請求項１に記載", "【請求項０】", "【請求項99A】", "【請求項1.2】", "【請求項１２", "【請求項123456789123456789123456】"] {
+        assert heading(text, 0).is_none()
+    }
+}
+
+test "numbers in measurements and identifiers do not start a reference" {
+    assert first_slot("窓（１２）、42 mm, port 9.", 0).is_none()
+    assert number("９８.7 mm", 0).is_none()
+    assert number("42X", 0).is_none()
+    assert number("４２．５", 0).is_none()
+    assert after_list("1, 25 mm", 1).is_none()
+    assert after_list("1, 25", 1) is .Some(slot) && slot.at == 3
+    assert after_list("1，２に記載", 1) is .Some(slot) && slot.at == 4
+}
+
+test "draft comment markers require a boundary and leave URLs intact" {
+    assert comment_start("https://example.org/#3") == 22
+    assert comment_start("lamp // 請求項８") == 5
+    assert comment_start("図１　# 請求項２") == "図１　# 請求項２".len()
+    assert comment_start("　# 貼り付け") == 3
+    assert comment_start("// 1. Ignore this") == 0
+    assert comment_start("lamp / rear") == 11
+}

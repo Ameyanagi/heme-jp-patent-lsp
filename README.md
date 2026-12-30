@@ -1,0 +1,117 @@
+# Heme JP Patent
+
+Navigate numbered references in Japanese patent claim drafts. Heme JP Patent indexes each open document separately, warns about broken links and offers edits you can review. The server runs locally over standard I/O. The VS Code extension works in Restricted Mode.
+
+```text
+【書類名】特許請求の範囲
+【請求項１】取り外し可能な受け皿を備える集露器。
+【請求項２】前記受け皿が２本の案内レールを有する、請求項１に記載の集露器。
+```
+
+The file extension is `.jppat` and the language ID is `heme-patent-jp`. The [example draft](examples/dew.jppat) is synthetic. Draft messages and Quick Fix titles use Japanese. The command palette and language status support English and Japanese.
+
+This experimental editing aid checks limited structural patterns. It gives no legal advice and makes no assessment of patent validity or filing requirements. A quiet draft can still contain errors.
+
+## Install and try it
+
+If you previously installed the combined extension, **uninstall `heme-local.heme-patent`** in that VS Code profile to avoid duplicate providers and warnings.
+
+Build the local, unsigned VSIX from the repository root on Linux x64. You need [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. The build fetches locked dependencies. The installed extension needs no runtime downloads.
+
+```sh
+scripts/package.sh
+code --install-extension "$PWD/dist/heme-jp-patent-linux-x64.vsix"
+```
+
+1. Press **Ctrl+Shift+P** and choose **Heme JP Patent: Open Japanese Example**. Each invocation opens a fresh, unsaved copy with five claims. You can also open the saved [dew.jppat](examples/dew.jppat) directly.
+2. In **Outline**, choose `請求項２` and press **Shift+F12**. The references include the interval `１～３` in claim 4. Hover over an explicit reference for a preview, or use **F12** to visit its heading.
+3. In the last claim, place the caret on the underlined `９` after `請求項` and press **Ctrl+.**. Read the excerpts. For this exercise, choose **引用を請求項２に変更**. Only `９` changes to `２`. The warning clears and **F12** now leads to claim 2.
+4. Press **Ctrl+Z** once to restore the text and warning. To try completion, delete `９` and press **Ctrl+Space** just after `請求項`.
+
+For your own draft, open a local `.jppat` file or choose **Japanese Patent Claims** with **Ctrl+K**, **M** in a local text file or untitled editor. Plain text and unrelated `.uspat` files stay inactive by default. Switching back to **Plain Text** clears the draft's diagnostics.
+
+### 日本語で試す
+
+コマンドパレットで **Heme JP Patent: 日本の請求項のサンプルを開く** を選ぶと、練習用の未保存のコピーが開きます。番号にカーソルを置き、**F12** で見出しに移動、**Shift+F12** で引用箇所を一覧表示できます。
+
+最後の「請求項９」の「９」で **Ctrl+.** を押し、各候補の抜粋を確認します。練習として **引用を請求項２に変更** を選ぶと、「９」だけが「２」に変わり、警告が消えます。**Ctrl+Z** を１回押すと、元の文章と警告が戻ります。候補は文書順で最大４件です。どの引用先が適切かは利用者が判断してください。
+
+草稿の拡張子は `.jppat` です。新規ファイルや `.txt` では **Ctrl+K**、**M** の順に押して **Japanese Patent Claims** を選びます。旧版の `heme-local.heme-patent` は警告の重複を避けるためアンインストールしてください。このツールは草稿内の番号と引用の一部を確認するもので、特許性や出願要件は判断しません。
+
+## What the server reads
+
+- **Headings and sections.** Use `【請求項１】` or `【請求項1】`. Bodies can span lines and contain multilingual prose. A heading may follow another body or a section marker on the same line. A marker such as `【書類名】特許請求の範囲`, `【特許請求の範囲】` or `特許請求の範囲` excludes an earlier preamble. Without a marker, the server treats the text as an extract. A new document label such as `【書類名】図面` ends the section.
+- **Numbers.** Positive IDs have up to six decimal digits. ASCII and full-width digits share an identity. Kanji numbers such as `請求項一` are outside the grammar. Figures, component labels and ordinary quantities do not start links.
+- **Lists and ranges.** Examples include `請求項１、２、又は３`, `請求項１及び／又は２・３`, `請求項１～３のいずれか１項` and `請求項１から請求項３まで、又は９`. Ranges also accept `乃至`, `ないし`, several Unicode dashes and tildes, and `ー` directly between digits. A line can wrap before a number after a keyword, separator or operator. A comma may also wrap before `又は` or another conjunction. A blank line, comment or new heading ends a pending citation.
+- **Quantities.** In `請求項１および２０～３０℃で加熱する`, only `１` is a reference. The scanner uses the surrounding words and punctuation. Unusual units, line breaks or a new phrase after an interval can confuse this check.
+- **External citations.** A nearby publication identifier such as `特許第１２３４５６７号の請求項９`, `特開２０２４－１２３４５６号公報の請求項９` or `特許文献１の請求項９` keeps that reference out of local navigation, diagnostics and completion. A repeated keyword in the same list, as in `特許文献１の請求項９又は請求項１０`, stays external. The identifier check looks back at most 128 bytes on the same line. Unfamiliar identifiers and intervening prose can make the scope ambiguous. There is no publication lookup.
+- **Notes.** Use `//` at line start or after whitespace. A leading `#` after optional indentation also starts a note unless followed by a digit. The comments and file extension are editor conventions.
+
+Use one claim set per draft. The server reads plain text. It has no PDF, DOCX or XML importer and does not resolve cross-file references, infer dependencies from prose or check amendment status.
+
+## Navigation, warnings and edits
+
+Hover shows the heading's line, its first nonempty body line and a reference count. Put the caret on a number or immediately after its last digit. **Go to Definition** lists all matching headings for a duplicate. **Find All References** selects the printed digits for an endpoint and the entire interval for an implied number. Forward references can resolve. Numbering gaps alone are quiet.
+
+Completion offers earlier, unambiguous headings at recognized citation positions. It defaults to full-width digits after `請求項`, keeps a mixed-width prefix and continues in the width of the last typed digit. It replaces only the existing number.
+
+| Diagnostic code | Meaning |
+| --- | --- |
+| `missing-claim` | A target has no heading here. A range reports its first absent number. |
+| `duplicate-claim` | A later heading reuses a number. A related location links to the first one. |
+| `repeated-reference` | A printed number repeats in separate entries of the same list. |
+| `self-reference` | A claim cites itself directly or within a range. |
+| `reversed-range` | The first endpoint exceeds the last. |
+
+Each citation entry produces at most one warning. The first 100 warnings are shown, followed by a summary when necessary. A missing-number hover is suppressed when the same warning is already visible at that position. Overlapping intervals only trigger a repetition warning for a repeated printed endpoint.
+
+**Quick Fix** applies to a visible `missing-claim` warning for a single explicit number. Select its digits exactly, or put the caret on or immediately after them. Up to four eligible earlier headings appear in document order with excerpts. The last option reports any additional eligible headings omitted. No choice is preferred or applied automatically. One versioned edit preserves the digit width and leaves the rest of the draft untouched.
+
+These edits require more evidence than navigation. Lists, intervals, duplicate or unfinished headings, deletion or amendment markers, ambiguous or incomplete phrases, leading zeroes and mixed-width numbers can suppress the choices. An eligible target needs a usable excerpt, a lower number and an earlier position. It must have no apparent dependency or a single resolved chain of earlier references. The tool cannot determine the author's intent.
+
+## Runtime and integration
+
+The VS Code extension `ameyanagi.heme-jp-patent` starts its bundled `heme-jp-patent-lsp` in the binary directory. It sends only `file` and `untitled` documents in Japanese Patent Claims mode. The command ID is `heme-jp-patent.openExample`. **Language Status** shows whether local checks are starting, active or stopped. Language-specific defaults wrap prose and allow Japanese text and the ideographic space (U+3000), while retaining warnings for other invisible characters and bidirectional controls.
+
+The extension accepts no workspace command or server URL. The server declares only `.Stdio`, has no file or network access and uses the text supplied by the client. Analysis works offline. Other VS Code features and extensions have their own behavior.
+
+For another LSP client, build the standalone executable and launch it over stdio.
+
+```sh
+scripts/fetch.sh
+blood build --frozen --release -o heme-jp-patent-lsp
+```
+
+Send `languageId` exactly `heme-patent-jp`. The server ignores analysis for all other language IDs, even on a `.jppat` URI. Its diagnostic source is `heme-jp-patent`. It supports UTF-8, UTF-16 and UTF-32 positions, incremental synchronization, symbols, hover, definitions, references, completion and Quick Fixes. For [versioned edits](https://github.com/Ameyanagi/heme-lsp/blob/94c77dfe032c06db47989317c92e3ddb7ee3a310/docs/actions.md), advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards late actions if the document closes, changes version or language, or the request is canceled.
+
+Local edits rescan from the preceding heading through the next unchanged heading. Later positions shift and diagnostics are rechecked across the draft. Changed section labels and ambiguous boundaries trigger a full rebuild. A range occupies one index entry. Beyond 4,096 headings or 16,384 citation entries the server reports a limit and discards the partial index. Heme caps LSP payloads at 16 MiB.
+
+## Development and verification
+
+For the unpacked extension, run `scripts/build.sh` followed by `code --extensionDevelopmentPath="$PWD/editors/vscode" examples/dew.jppat`. The [CI workflow](.github/workflows/ci.yml) pins Node 24.13.1 and VS Code 1.151.1. Install ShellCheck, actionlint, Xvfb and xauth for the full local checks. Set `VSCODE_BIN` to desktop VS Code's executable if it is outside PATH.
+
+```sh
+shellcheck scripts/*.sh
+actionlint
+scripts/fetch.sh
+blood check --frozen
+blood lint --frozen
+blood test --frozen --engine native
+blood test --frozen --engine native --seeds 4096
+blood test --frozen --release
+blood test --frozen --asan
+scripts/package.sh
+node scripts/test-stdio.cjs
+scripts/test-vscode.sh
+scripts/test-vscode.sh --packaged
+```
+
+The property sweep compares incremental and fresh parses after arbitrary edits. The [stdio test](scripts/test-stdio.cjs) drives the compiled server directly against saved and unsaved examples, including unrelated language IDs and exact versioned edits. Each editor run uses fresh Xvfb profiles in Restricted Mode and exercises cold starts by filename and command. The second run installs only the generated VSIX. Tests cover mode changes, an unrelated `.uspat`, server restart, navigation, completion, the `２` choice and one Undo, and verify that files and settings are unchanged.
+
+For [paired edit and full-parse benchmarks](src/benchmark_tests.blood), use `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. Both paths compute diagnostics. Timings exclude snapshot creation and editor communication.
+
+## Provenance and license
+
+This independent Japanese server was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). Its Blood namespace is `jppatentls`. The [manifest](package.blood) and [lock](package.lock) pin the public [Heme framework at 94c77df](https://github.com/Ameyanagi/heme-lsp/commit/94c77dfe032c06db47989317c92e3ddb7ee3a310).
+
+You may use the original code under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The SPDX expression is `MIT OR Apache-2.0`. See [third-party notices](THIRD-PARTY-NOTICES.md) for upstream components.

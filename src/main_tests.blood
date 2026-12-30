@@ -1,0 +1,240 @@
+namespace jppatentls
+
+priv const INIT: str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}}}"#
+priv const READY: str = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#
+priv const OPEN: str = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///lamp.jppat","languageId":"heme-patent-jp","version":1,"text":"【請求項１】傘。\r\n【請求項２】💡の印の、請求項９に記載の灯。"}}}"#
+priv const FIX: str = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.jppat","version":3},"contentChanges":[{"range":{"start":{"line":1,"character":15},"end":{"line":1,"character":16}},"text":"１"}]}}"#
+priv const CLOSE: str = r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///lamp.jppat"}}}"#
+priv const HOVER: str = r#"{"jsonrpc":"2.0","id":"h","method":"textDocument/hover","params":{"textDocument":{"uri":"file:///lamp.jppat"},"position":{"line":1,"character":15}}}"#
+priv const REFS: str = r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/references","params":{"textDocument":{"uri":"file:///lamp.jppat"},"position":{"line":0,"character":4},"context":{"includeDeclaration":false}}}"#
+
+priv fn published(messages: Vec<std.bytes.Bytes>) -> Vec<heme.Diagnostic> fails { std.json.Bad } {
+    std.json.Cursor.new(messages[0]).field("params")?.field("diagnostics")?.decode<Vec<heme.Diagnostic>>()?
+}
+
+test "incremental repair updates diagnostics and every query, stale edits do nothing" {
+    let app = server()
+    let init = app.handle(INIT)?
+    let setup = std.json.Cursor.new(init[0]).field("result")?
+    assert setup.field("serverInfo")?.field("name")?.as_str()? == "Heme JP Patent"
+    let caps = setup.field("capabilities")?
+    assert caps.field("textDocumentSync")?.field("change")?.as_i64()? == 2
+    assert caps.field("hoverProvider")?.as_bool()? && caps.field("definitionProvider")?.as_bool()?
+    assert caps.field("referencesProvider")?.as_bool()?
+    assert app.handle(READY)?.is_empty()
+    let initial = app.handle(OPEN)?
+    assert initial.len() == 1
+    let warnings = published(initial)?
+    assert warnings.len() == 1
+    assert warnings[0].code == .Some("missing-claim")
+    assert warnings[0].range.start == heme.Position { line: 1, character: 15 }
+    let fix = app.handle(FIX)?
+    assert fix.len() == 1 && published(fix)?.is_empty()
+    assert std.json.Cursor.new(fix[0]).field("params")?.field("version")?.as_i64()? == 3
+    assert app.handle(FIX.replace("１", "７"))?.is_empty()
+    let hover = app.handle(HOVER)?
+    let body = std.json.Cursor.new(hover[0])
+    assert body.field("id")?.as_str()? == "h"
+    let result = body.field("result")?
+    assert result.field("contents")?.field("kind")?.as_str()? == "plaintext"
+    assert result.field("contents")?.field("value")?.as_str()? == "請求項１　1行目　引用1件\n傘。"
+    assert result.field("range")?.decode<heme.Range>()? == warnings[0].range
+    let def = app.handle(HOVER.replace("hover", "definition"))?
+    let targets = std.json.Cursor.new(def[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert targets.len() == 1 && targets[0].uri == "file:///lamp.jppat"
+    assert targets[0].range.start == heme.Position { line: 0, character: 4 }
+    let refs = app.handle(REFS)?
+    let uses = std.json.Cursor.new(refs[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert uses.len() == 1 && uses[0].range == warnings[0].range
+    let all = app.handle(REFS.replace("false", "true"))?
+    assert std.json.Cursor.new(all[0]).field("result")?.decode<Vec<heme.Location>>()?.len() == 2
+    let tail = app.handle(HOVER.replace("15", "16"))?
+    assert std.json.Cursor.new(tail[0]).field("result")?.field("range")?.decode<heme.Range>()? == warnings[0].range
+    let blank = app.handle(HOVER.replace("15", "17"))?
+    std.json.Cursor.new(blank[0]).field("result")?.as_null()?
+}
+
+test "discard invalidated indices, clear warnings on close and start over on reopen" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let _ = app.handle(OPEN)?
+    let lost = app.handle(FIX.replace("15", "7"))?
+    assert published(lost)?.is_empty()
+    let stale = app.handle(HOVER)?
+    assert std.json.Cursor.new(stale[0]).field("error")?.field("code")?.as_i64()? == -32801
+    let replace = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.jppat","version":4},"contentChanges":[{"text":"【請求項２】請求項４の窓。"}]}}"#
+    assert published(app.handle(replace)?)?.len() == 1
+    let closed = app.handle(CLOSE)?
+    assert closed.len() == 1 && published(closed)?.is_empty()
+    let unopened = app.handle(HOVER)?
+    std.json.Cursor.new(unopened[0]).field("result")?.as_null()?
+    assert published(app.handle(OPEN.replace("請求項９", "請求項１"))?)?.is_empty()
+    let fresh = app.handle(HOVER)?
+    assert std.json.Cursor.new(fresh[0]).field("result")?.field("contents")?.field("value")?.as_str()?.contains("傘。")
+}
+
+test "another open draft cannot supply a missing heading" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let other = OPEN.replace("lamp.jppat", "other.jppat")
+        .replace(r#"【請求項１】傘。\r\n【請求項２】💡の印の、請求項９に記載の灯。"#, "【請求項９】傘。")
+    assert published(app.handle(other)?)?.is_empty()
+    assert published(app.handle(OPEN)?)?.len() == 1
+    let found = app.handle(HOVER.replace("hover", "definition"))?
+    assert std.json.Cursor.new(found[0]).field("result")?.decode<Vec<heme.Location>>()?.is_empty()
+}
+
+test "only the exact Japanese language ID enables analysis and queries even for a jppat URI" {
+    for language in ["heme-patent-us", "plaintext", "markdown", "heme-jp-patent", "HEME-PATENT-JP", ""] {
+        let app = server()
+        let _ = app.handle(ACTION_INIT)?
+        let _ = app.handle(READY)?
+        assert app.handle(OPEN.replace(JP_LANGUAGE, language))?.is_empty()
+        for request in [HOVER, HOVER.replace("hover", "definition"), HOVER.replace("hover", "completion"), REFS, SYMBOLS, ACTION_REQUEST] {
+            let reply = app.handle(request)?
+            assert reply.len() == 1
+            std.json.Cursor.new(reply[0]).field("result")?.as_null()?
+        }
+        assert app.handle(FIX)?.is_empty()
+        let after = app.handle(SYMBOLS)?
+        std.json.Cursor.new(after[0]).field("result")?.as_null()?
+        let _ = app.handle(CLOSE)?
+        assert published(app.handle(OPEN)?)?.len() == 1
+        let _ = app.handle(CLOSE)?
+        assert app.handle(OPEN.replace(JP_LANGUAGE, language))?.is_empty()
+        let again = app.handle(SYMBOLS)?
+        std.json.Cursor.new(again[0]).field("result")?.as_null()?
+    }
+}
+
+test "ambiguous targets expose both definitions and avoid a misleading excerpt" {
+    let doc = heme.Document.new("untitled:1", JP_LANGUAGE.clone(), 1, "【請求項１】Alpha.\n【請求項1】Beta.\n【請求項２】請求項１の枠。", .Utf16)
+    let draft = parse(doc)
+    assert describe(draft, 1).contains("見出しが複数")
+    let found = locations(draft, doc, 1, true, false)
+    assert found.len() == 2
+    assert found[0].range.start.line == 0 && found[1].range.start.line == 1
+}
+
+test "find references includes interior numbers in adjacent claims" {
+    let doc = heme.Document.new("untitled:2", JP_LANGUAGE.clone(), 1,
+        "【請求項１】甲。【請求項２】乙。【請求項３】丙。【請求項４】請求項１〜３に記載の部品。", .Utf16)
+    let draft = parse(doc)
+    let refs = locations(draft, doc, 2, false, true)
+    assert refs.len() == 1
+    assert refs[0].range == span(draft.links[0])
+    assert describe(draft, 2).contains("引用1件")
+    assert describe(draft, 2).contains("乙。")
+}
+
+test "a containing token takes priority over the preceding end boundary" {
+    let draft = jp("【請求項１】金具。\n【請求項２】請求項１の枠。")
+    let edge = draft.claims[1].heading.range.end
+    assert target(draft, edge) == .Some(draft.claims[1].heading)
+    // Place the next printed token immediately at the same position.
+    draft.links[0].first.range.start = edge
+    assert target(draft, edge) == .Some(draft.links[0].first)
+}
+
+test "an incremental line break moves the diagnostic without creating another claim" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let _ = app.handle(OPEN)?
+    let wrap = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.jppat","version":2},"contentChanges":[{"range":{"start":{"line":1,"character":15},"end":{"line":1,"character":15}},"text":"\r\n   "}]}}"#
+    let moved = published(app.handle(wrap)?)?
+    assert moved.len() == 1 && moved[0].code == .Some("missing-claim")
+    assert moved[0].range.start == heme.Position { line: 2, character: 3 }
+    let outline = app.handle(SYMBOLS)?
+    let symbols = std.json.Cursor.new(outline[0]).field("result")?.decode<Vec<heme.DocumentSymbol>>()?
+    assert symbols.len() == 2 && symbols[1].range.end.line == 2
+    let fix = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.jppat","version":3},"contentChanges":[{"range":{"start":{"line":2,"character":3},"end":{"line":2,"character":4}},"text":"１"}]}}"#
+    assert published(app.handle(fix)?)?.is_empty()
+    let result = app.handle(REFS)?
+    let uses = std.json.Cursor.new(result[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert uses.len() == 1 && uses[0].range == moved[0].range
+}
+
+test "duplicate claim warnings point to the earlier heading when supported" {
+    let s = server()
+    let init = INIT.replace(r#""documentSymbol":"#, r#""publishDiagnostics":{"relatedInformation":true},"documentSymbol":"#)
+    let _ = s.handle(init)?
+    let _ = s.handle(READY)?
+    let request = OPEN.replace("【請求項２】💡の印の、請求項９に記載の灯。", "【請求項1】別の傘。")
+    let findings = published(s.handle(request)?)?
+    assert findings.len() == 1 && findings[0].code == .Some("duplicate-claim")
+    assert findings[0].related_information.len() == 1
+    let first = findings[0].related_information[0].location
+    assert first.uri == "file:///lamp.jppat" && first.range.start.line == 0 && first.range.end.character == 5
+    assert findings[0].range.start.line == 1
+}
+
+test "editing only the words after a number updates endpoint navigation and clears a missing interior claim" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let request = OPEN.replace("【請求項２】💡の印の、請求項９に記載の灯。", r#"【請求項３】レンズ。\n【請求項４】請求項１～３ｍｍの厚さ。"#)
+    let at_digit = HOVER.replace(r#""line":1,"character":15"#, r#""line":2,"character":11"#)
+    let from_heading = REFS.replace(r#""line":0"#, r#""line":1"#)
+    assert published(app.handle(request)?)?.is_empty()
+    let quantity = app.handle(at_digit)?
+    std.json.Cursor.new(quantity[0]).field("result")?.as_null()?
+    let prior = app.handle(from_heading)?
+    assert std.json.Cursor.new(prior[0]).field("result")?.decode<Vec<heme.Location>>()?.is_empty()
+    let clause = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///lamp.jppat","version":2},"contentChanges":[{"range":{"start":{"line":2,"character":12},"end":{"line":2,"character":14}},"text":"に記載"}]}}"#
+    let warnings = published(app.handle(clause)?)?
+    assert warnings.len() == 1 && warnings[0].message.contains("請求項４が引用する請求項２")
+    assert warnings[0].range.start.character == 9 && warnings[0].range.end.character == 12
+    let hovering = app.handle(at_digit)?
+    let info = std.json.Cursor.new(hovering[0]).field("result")?
+    assert info.field("contents")?.field("value")?.as_str()?.contains("レンズ。")
+    let positions = app.handle(from_heading)?
+    let refs = std.json.Cursor.new(positions[0]).field("result")?.decode<Vec<heme.Location>>()?
+    assert refs.len() == 1 && refs[0].range == info.field("range")?.decode<heme.Range>()?
+    assert refs[0].range.start == heme.Position { line: 2, character: 11 }
+    let revert = clause.replace(r#""version":2"#, r#""version":3"#).replace("14", "15").replace("に記載", "ｍｍ")
+    assert published(app.handle(revert)?)?.is_empty()
+    let reverted = app.handle(at_digit)?
+    std.json.Cursor.new(reverted[0]).field("result")?.as_null()?
+}
+
+test "a hover omits only the missing message that is already published at the caret" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let warnings = published(app.handle(OPEN)?)?
+    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    for caret in ["15", "16"] {
+        let reply = app.handle(HOVER.replace("15", caret))?
+        std.json.Cursor.new(reply[0]).field("result")?.as_null()?
+    }
+    let _ = app.handle(CLOSE)?
+    // The first absent number is 3. The endpoint 9 deserves its own hover.
+    let range = published(app.handle(OPEN.replace("請求項９", "請求項１～９"))?)?
+    assert range.len() == 1 && range[0].message.contains("請求項２が引用する請求項３")
+    let endpoint = app.handle(HOVER.replace("15", "17"))?
+    let description = std.json.Cursor.new(endpoint[0]).field("result")?.field("contents")?.field("value")?.as_str()?
+    assert description.contains("請求項９")
+    let resolved = app.handle(HOVER)?
+    assert std.json.Cursor.new(resolved[0]).field("result")?.field("contents")?.field("value")?.as_str()?.contains("傘。")
+    let _ = app.handle(CLOSE)?
+    let same = published(app.handle(OPEN.replace("請求項９", "請求項９～９"))?)?
+    assert same.len() == 1 && same[0].message.contains("請求項２が引用する請求項９")
+    let hidden = app.handle(HOVER.replace("15", "17"))?
+    std.json.Cursor.new(hidden[0]).field("result")?.as_null()?
+}
+
+test "a missing hover remains available beyond the diagnostic limit" {
+    let app = server()
+    let _ = app.handle(INIT)?
+    let _ = app.handle(READY)?
+    let more = r#"\n   請求項９。"#.repeat(100)
+    let warnings = published(app.handle(OPEN.replace("請求項９", "請求項９。$more"))?)?
+    assert warnings.len() == 101 && warnings[100].code == .Some("warning-limit")
+    let last = HOVER.replace(r#""line":1,"character":15"#, r#""line":101,"character":6"#)
+    let reply = app.handle(last)?
+    let message = std.json.Cursor.new(reply[0]).field("result")?.field("contents")?.field("value")?.as_str()?
+    assert message == "請求項９の見出しがこの草稿に見つかりません。"
+}

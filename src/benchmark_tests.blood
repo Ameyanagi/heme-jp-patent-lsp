@@ -1,0 +1,59 @@
+namespace jppatentls
+
+// Both snapshots and the initial index are built outside the timed loop.
+// Each step alternates the same edit and undo in a synthetic UTF-16 draft.
+priv fn fixture(count: u64, changed: bool, newline: bool) -> heme.Document {
+    let text = "【書類名】特許請求の範囲\n"
+    for id in 1..(count + 1) {
+        let middle = id == count / 2
+        let missing = changed && middle && !newline
+        text.push("【請求項${digits(id, true)}】\n")
+        if id == 1 { text.push("　受け皿と傾斜板を備える集露器。\n") }
+        else {
+            let target = if missing { "９９９９" } else if id > 3 && id % 5 == 0 { "１～３" } else { "１" }
+            text.push("　請求項$target に記載の集露器であって、\n")
+        }
+        if changed && middle && newline { text.push("　💧を示す表示を有し、\n") }
+        text.push("　前記受け皿が案内レールに沿って移動する集露器。\n\n")
+    }
+    heme.Document.new("untitled:measurement", JP_LANGUAGE.clone(), if changed { 2 } else { 1 }, move text, .Utf16)
+}
+
+priv fn time_edits(mut b: std.perf.Bencher, count: u64, newline: bool, incremental: bool) -> u64 {
+    let a = fixture(count, false, newline)
+    let z = fixture(count, true, newline)
+    let draft = parse(a)
+    let forward = true
+    let checksum: u64 = 0
+    while b.step() {
+        let doc: view heme.Document = if forward { z } else { a }
+        let previous: view heme.Document = if forward { a } else { z }
+        if !incremental || !reuse(mut draft, previous, doc) { draft = parse(doc) }
+        let warnings = findings(mut draft, doc)
+        checksum = checksum.wrapping_add(draft.claims.len() + draft.links.len() + warnings.len())
+        forward = !forward
+    }
+    checksum
+}
+
+pub fn bench_jp_32_full(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 32, false, false) }
+pub fn bench_jp_32_edit(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 32, false, true) }
+pub fn bench_jp_512_full(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 512, false, false) }
+pub fn bench_jp_512_edit(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 512, false, true) }
+pub fn bench_jp_lines_full(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 512, true, false) }
+pub fn bench_jp_lines_edit(mut b: std.perf.Bencher) -> u64 { time_edits(mut b, 512, true, true) }
+
+test "benchmark pairs exercise the localized edit and undo with the intended warning count" {
+    for newline in [true, false] {
+        let a = fixture(32, false, newline)
+        let z = fixture(32, true, newline)
+        let draft = parse(a)
+        assert draft.claims.len() == 32 && draft.links.len() == 31
+        assert findings(mut draft, a).is_empty()
+        assert reuse(mut draft, a, z) && equivalent(draft, parse(z))
+        let expected: u64 = if newline { 0 } else { 1 }
+        assert findings(mut draft, z).len() == expected && draft.reported_missing.len() == expected
+        assert reuse(mut draft, z, a) && equivalent(draft, parse(a))
+        assert findings(mut draft, a).is_empty() && draft.reported_missing.is_empty()
+    }
+}

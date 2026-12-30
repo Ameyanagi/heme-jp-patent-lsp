@@ -1,0 +1,230 @@
+namespace jppatentls
+
+priv fn draft_of(text: str, encoding: heme.Encoding) -> Draft {
+    let doc = heme.Document.new("file:///draft.jppat", JP_LANGUAGE.clone(), 1, text.clone(), encoding)
+    parse(doc)
+}
+
+priv fn jp(text: str) -> Draft { draft_of(text, .Utf16) }
+
+test "multilingual prose, quantities, comments and figure callouts stay outside the citation grammar" {
+    let draft = jp("【請求項８】例。請求項９\n【特許請求の範囲】\n【請求項１】A lamp (15), as in FIG. 6,\r\n   spaced 1.5 mm from port 7. // 請求項５５\r\n# 【請求項４】請求項４４\r【請求項２】図３に示す請求項１の窓。\n【書類名】図面\n【請求項３】請求項４")
+    assert draft.claims.len() == 2 && draft.links.len() == 1
+    assert draft.claims[0].block.start.line == 2 && draft.claims[0].block.end.line == 3
+    assert draft.claims[0].preview == "A lamp (15), as in FIG. 6,"
+    assert draft.links[0].first.id == 1 && draft.links[0].owner == 2
+    assert draft.links[0].first.range.start == heme.Position { line: 5, character: 14 }
+}
+
+test "numbered English paragraphs and claim words have no special meaning" {
+    assert jp("1. A lamp.\n2. A lamp of claim 9.").claims.is_empty()
+    let draft = jp("【請求項１】A tray of claim 9.\n2. prose only\n【請求項２】請求項１の蓋。")
+    assert draft.claims.len() == 2 && draft.claims[0].block.end.line == 1
+    assert draft.links.len() == 1 && draft.links[0].first.id == 1
+    assert diagnostics(draft).is_empty()
+}
+
+test "repeated keywords and ranges retain every printed endpoint" {
+    let draft = jp("【請求項８】請求項１、２、又は４～６の台、\n　請求項２又は請求項３の部品と請求項１から４までの枠。")
+    assert draft.claims.len() == 1 && draft.links.len() == 6
+    assert draft.links[0].first.id == 1 && draft.links[1].first.id == 2
+    assert draft.links[2].first.id == 4 && draft.links[2].last.id == 6
+    assert draft.links[3].first.id == 2 && draft.links[4].first.id == 3
+    assert draft.links[5].first.id == 1 && draft.links[5].last.id == 4
+    assert draft.links[3].repeated.is_none()
+}
+
+test "JP section, continuation, alternatives, range and separate document boundary" {
+    let draft = jp("【書類名】　特許請求の範囲\n【請求項１】\n　窓（２）を備える筐体。#4\n【請求項２】図３に示す請求項１に記載の筐体。\n【請求項３】請求項１又は２に記載の筐体。\n【請求項４】請求項1から請求項３までのいずれか１項に記載の筐体。\n【書類名】図面\n【図１】 請求項8\n【請求項９】請求項７")
+    assert draft.claims.len() == 4
+    assert draft.first_claim.lookup(2) == .Some(1)
+    assert draft.claims[0].preview == "窓（２）を備える筐体。#4"
+    assert draft.links.len() == 4
+    assert draft.links[0].first.id == 1 && draft.links[0].owner == 2
+    assert draft.links[1].first.id == 1 && draft.links[2].first.id == 2
+    assert draft.links[3].first.id == 1 && draft.links[3].last.id == 3
+    assert draft.links[3].first.range.start.character == 9
+}
+
+test "adjacent Japanese headings do not become links to themselves" {
+    let draft = jp("【請求項２】蓋。【請求項１１】請求項２、３、又は７～９に記載の蓋。")
+    assert draft.claims.len() == 2
+    assert draft.claims[0].block.end == draft.claims[1].block.start
+    assert draft.claims[1].heading.id == 11
+    assert draft.links.len() == 3
+    assert draft.links[2].first.id == 7 && draft.links[2].last.id == 9
+}
+
+test "a half typed heading or number is not a link to a truncated ID" {
+    let draft = jp("【請求項２】蓋。\n【請求項１１\n請求項２")
+    assert draft.claims.len() == 1 && draft.links.is_empty()
+    let other = jp("【請求項１】請求項23B、請求項1.2又は請求項99999999。")
+    assert other.links.is_empty()
+}
+
+test "astral characters before a reference use the negotiated coordinate units" {
+    let source = "【請求項２】💡請求項１２に記載"
+    let a = draft_of(source, .Utf8)
+    let b = draft_of(source, .Utf16)
+    let c = draft_of(source, .Utf32)
+    assert a.links[0].first.range.start.character == 31 && a.links[0].first.range.end.character == 37
+    assert b.links[0].first.range.start.character == 11 && b.links[0].first.range.end.character == 13
+    assert c.links[0].first.range.start.character == 10 && c.links[0].first.range.end.character == 12
+}
+
+test "short previews preserve complete scalars" {
+    let preview = excerpt("　${"🧵".repeat(141)}")
+    assert preview.char_count() == 141 && preview.ends_with("🧵…")
+}
+
+test "each reference to a valid numeric token has exactly its original width" (seed: u64, mut t: std.Tape) {
+    let noise = ["🪟", "é", "お", "🌧️", "窗", " "]
+    let prefix = "【請求項２】"
+    for _ in 0..t.pick(20) { prefix.push(noise[t.pick(noise.len())]) }
+    prefix.push("請求項")
+    let first = if t.pick(2) == 0 { "２" } else { "2" }
+    let second = if t.pick(2) == 0 { "０" } else { "0" }
+    let encoded = "$first$second"
+    let draft = jp("$prefix$encoded。 // trial $seed")
+    assert draft.links.len() == 1
+    let hit = draft.links[0].first
+    assert hit.id == 20
+    assert hit.range.start.character == heme.utf16_len(prefix)
+    assert hit.range.end.character == hit.range.start.character + 2
+}
+
+test "pasted spacing, Japanese range words and full-width serial numbers" {
+    let space = std.text.from_scalar(0xa0)
+    let pasted = jp("【請求項１】軸。\n【請求項２】請求項${space}１の軸。\n【請求項３】請求項４Ａ。")
+    assert pasted.claims.len() == 3
+    assert pasted.links.len() == 1 && pasted.links[0].first.id == 1
+    let japanese = jp("【請求項９】旧欄。\n【書類名】　特許請求の範囲　\n【請求項４】請求項１乃至３。\n【請求項５】請求項１ないし２。")
+    assert japanese.claims.len() == 2 && japanese.links.len() == 2
+    assert japanese.links[0].last.id == 3 && japanese.links[1].last.id == 2
+}
+
+priv fn printed_number(doc: heme.Document, mark: Mark) -> bool {
+    let .Some(start) = doc.offset_at(mark.range.start) else { return false }
+    let .Some(end) = doc.offset_at(mark.range.end) else { return false }
+    if start >= end { return false }
+    let .Some(token) = number(doc.text()[start..end], 0) else { return false }
+    token.id == mark.id && token.end == end - start
+}
+
+test "arbitrary partial tokens keep all indexed marks on their source digits" (seed: u64, mut t: std.Tape) {
+    let parts = ["請求項 ", "特開", "X", "##", "//", "  ", "💡", "請求", "から ", "-", " ～ ",
+        "1", "42", "0", "999999999", "４", "２", "【請求項", "】", "【書類名】", "請求項",
+        "【請求項２】", "１～３", "から", "又は", "、", "　", "〜", "乃至", "又", "４Ａ",
+        "・", "及び／又は", "いずれか", "【特許請求の範囲】", "℃", "「", "」", "“", "”",
+        "［削除］", "特許第１２３４５６７号の", " 20-30 mm", "電極", " まで ", "'",
+        "\n", "\r", "\r\n", "1. ", " 7. ", " 及び ", " 又は ", " , ", "K", "🖇️", "Ａ", "ā", "🚲"]
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let text = "【請求項１】部品。\n【請求項２】請求項１の箱。"
+    for _ in 0..t.pick(60) { text.push(parts[t.pick(parts.len())]) }
+    let doc = heme.Document.new("untitled:$seed", JP_LANGUAGE.clone(), 3, move text, encoding)
+    let draft = parse(doc)
+    for claim in draft.claims {
+        assert claim.block.contains_range(claim.heading.range)
+        assert printed_number(doc, claim.heading)
+    }
+    for link in draft.links {
+        assert printed_number(doc, link.first)
+        assert printed_number(doc, link.last)
+        assert span(link).valid()
+    }
+    for warning in diagnostics(draft) {
+        assert warning.range.valid() && doc.offset_at(warning.range.start).is_some() && doc.offset_at(warning.range.end).is_some()
+    }
+}
+
+test "claim introducers and connectors may wrap before an indented number" {
+    let draft = jp("【請求項１】灯。\r\n【請求項２】請求項\r\n   1。\r\n【請求項３】請求項１又は\r\n   ２。\r\n【請求項４】請求項１～\r\n   ３に記載の灯。")
+    assert draft.claims.len() == 4
+    assert draft.links.len() == 4
+    assert draft.claims[1].block.end.line == 2
+    assert draft.links[0].first.range.start == heme.Position { line: 2, character: 3 }
+    assert draft.links[2].owner == 3 && draft.links[2].first.id == 2
+    assert draft.links[3].owner == 4 && draft.links[3].last.id == 3
+    assert draft.links[3].last.range.start == heme.Position { line: 6, character: 3 }
+    assert diagnostics(draft).is_empty()
+}
+
+test "wrapped references stop at paragraph boundaries and new headings with bodies" {
+    let draft = jp("【請求項１】請求項\n【請求項２】台。\n【請求項３】請求項\n\n    4。\n    別の台。")
+    assert draft.claims.len() == 3 && draft.links.is_empty()
+    assert diagnostics(draft).is_empty()
+    let missing = jp("【請求項１】灯。\n【請求項２】請求項\n  ９。")
+    let warnings = diagnostics(missing)
+    assert warnings.len() == 1 && warnings[0].code == .Some("missing-claim")
+    assert warnings[0].range.start == heme.Position { line: 2, character: 2 }
+    assert warnings[0].range.end.character == 3
+}
+
+test "JP metadata before an extract does not disable later claims" {
+    let draft = jp("【整理番号】A-3\n【発明の名称】集露器\n【請求項１】樋。\n【請求項２】請求項１に記載の樋。\n【整理番号】請求項９")
+    assert draft.claims.len() == 2
+    assert draft.links.len() == 1 && draft.links[0].first.id == 1
+    assert diagnostics(draft).is_empty()
+}
+
+test "size labels are prose and whole line notes stay quiet" {
+    let draft = jp("【請求項１】#8 screw, 請求項９。\n  #８ screw 請求項７。\n  # 請求項８\n  #review 請求項５\n  // 請求項４")
+    assert draft.links.len() == 2
+    assert draft.links[0].first.id == 9 && draft.links[1].first.id == 7
+}
+
+test "a leading byte order mark preserves original heading coordinates" {
+    let bom = std.text.from_scalar(0xfeff)
+    let utf16 = jp("${bom}【請求項１】窓。【請求項２】請求項１の窓。")
+    assert utf16.claims.len() == 2 && utf16.claims[0].heading.range.start.character == 5
+    assert diagnostics(utf16).is_empty()
+    let japanese = draft_of("${bom}【請求項１】窓。【請求項２】請求項１の窓。", .Utf8)
+    assert japanese.claims.len() == 2 && japanese.claims[0].heading.range.start.character == 15
+    assert diagnostics(japanese).is_empty()
+}
+
+test "a Japanese step can include references without ending the extract" {
+    let draft = jp("【請求項１】部品。\n【請求項２】方法。\n【ステップ１】請求項１の部品を組み付ける。\n【請求項３】請求項２に記載の方法。")
+    assert draft.claims.len() == 3 && draft.links.len() == 2
+    assert draft.links[0].owner == 2 && draft.links[1].owner == 3
+    assert draft.claims[1].block.end.line == 2
+    assert diagnostics(draft).is_empty()
+}
+
+test "oversized heading and citation counts leave no partial target index" {
+    let headings = jp("【請求項１】窓。\n".repeat(MAX_CLAIMS + 1))
+    assert headings.limited && headings.claims.is_empty() && headings.links.is_empty()
+    let links = jp("【請求項１】請求項${"２、".repeat(MAX_LINKS)}３。")
+    assert links.limited && links.claims.is_empty() && links.links.is_empty()
+    let warning = diagnostics(links)
+    assert warning.len() == 1 && warning[0].severity == .Information
+}
+
+test "joined Japanese section markers preserve the first heading and source coordinates" {
+    for marker in ["【特許請求の範囲】", "【書類名】特許請求の範囲", "【書類名】　特許請求の範囲　", "特許請求の範囲"] {
+        for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+            let source = "【請求項７】本文外。\n　${marker}【請求項１】灯。【請求項２】請求項１に記載の灯。"
+            let draft = draft_of(source, encoding)
+            assert draft.claims.len() == 2 && draft.links.len() == 1
+            assert draft.claims[0].heading.id == 1 && draft.claims[0].preview == "灯。"
+            assert draft.claims[0].block.start.character == encoding.units("　$marker")
+            assert draft.claims[0].heading.range.start.character == encoding.units("　${marker}【請求項")
+            assert draft.claims[0].block.end == draft.claims[1].block.start
+            assert draft.links[0].owner == 2 && diagnostics(draft).is_empty()
+        }
+    }
+    let outside = jp("【書類名】特許請求の範囲外【請求項１】灯。\n【請求項２】請求項９。")
+    assert outside.claims.is_empty() && outside.links.is_empty()
+}
+
+test "a heading with an empty first line ends an unfinished citation" {
+    let draft = jp("【請求項１】灯。\n【請求項２】請求項\n【請求項３】\n　台。")
+    assert draft.claims.len() == 3 && draft.links.is_empty()
+    assert draft.claims[1].block.end.line == 1 && draft.claims[2].preview == "台。"
+}
+
+test "kanji words do not silently become numeric claim identifiers" {
+    let draft = jp("【請求項一】灯。\n【請求項２】請求項一に記載の灯。\n【請求項３】請求項２に記載の台。")
+    assert draft.claims.len() == 2 && draft.links.len() == 1 && draft.links[0].first.id == 2
+    assert diagnostics(draft).is_empty()
+}

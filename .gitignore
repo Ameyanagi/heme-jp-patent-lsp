@@ -1,0 +1,10 @@
+.blood/
+node_modules/
+*.vsix
+*.exe
+/dist/
+/heme-jp-patent-lsp
+/editors/vscode/bin/
+/editors/vscode/examples/
+
+/editors/vscode/LICENSE.txt

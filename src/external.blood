@@ -1,0 +1,32 @@
+namespace jppatentls
+
+// Only suppress a citation when the adjacent identifier has a recognizable
+// publication marker. Bound this lookaround even on very long pasted lines.
+priv fn external_before(line: str, keyword: u64) -> bool {
+    if keyword == 0 { return false }
+    let from = line.floor_char_boundary(keyword - std.num.min(keyword, 128))
+    let s: view str = line[from..keyword]
+    let at = trimmed_end(s)
+    if at > 0 {
+        let prev = s.floor_char_boundary(at - 1)
+        if list_punctuation(s, prev) || s.matches_at(prev, ":") || s.matches_at(prev, "：") {
+            at = trimmed_end(s[..prev])
+        }
+    }
+    if s[..at].ends_with("に記載の") { at = trimmed_end(s[..at - "に記載の".len()]) }
+    else if s[..at].ends_with("の") { at = trimmed_end(s[..at - "の".len()]) }
+    if s[..at].ends_with("公報") { at = trimmed_end(s[..at - "公報".len()]) }
+    if s[..at].ends_with("号") { at = trimmed_end(s[..at - "号".len()]) }
+    if at == 0 || digit(s, s.floor_char_boundary(at - 1)).is_none() { return false }
+    while at > 0 {
+        let prev = s.floor_char_boundary(at - 1)
+        if digit(s, prev).is_none() && !is_space(s, prev) && !s.matches_at(prev, ",") &&
+            !s.matches_at(prev, "，") && !s.matches_at(prev, "-") && !s.matches_at(prev, "－") &&
+            !s.matches_at(prev, "/") && !s.matches_at(prev, "／") { break }
+        at = prev
+    }
+    let marker: view str = s[..at]
+    marker.ends_with("特許第") || marker.ends_with("特開") || marker.ends_with("特表") ||
+        marker.ends_with("特公") || marker.ends_with("特許文献") || marker.ends_with("実用新案登録第") ||
+        marker.ends_with("国際公開第") || marker.ends_with("特願") || marker.ends_with("特許出願第")
+}

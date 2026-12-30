@@ -1,0 +1,185 @@
+namespace jppatentls
+
+// Each choice replaces one complete token. The caller must supply the
+// current document and its matching, already diagnosed index.
+priv struct Repair { title: str, edit: heme.TextEdit, warning: heme.Diagnostic }
+priv const MAX_REPAIRS: u64 = 4
+
+priv fn selected_missing(draft: Draft, selection: heme.Range) -> Option<Mark> {
+    for notice in draft.reported_missing {
+        if notice.range == selection || (selection.start == selection.end &&
+            (notice.range.contains(selection.start) || selection.start == notice.range.end)) {
+            return .Some(notice)
+        }
+    }
+    .None
+}
+
+// With unique headings all references by the same owner are adjacent.
+// Reject a group even if its other entries happen to resolve correctly.
+priv fn single_owner(draft: Draft, mark: Mark) -> Option<u64> {
+    let after = std.slice.partition_point(draft.links, |link| { link.first.range.start.at_or_before(mark.range.start) })
+    if after == 0 { return .None }
+    let link = draft.links[after - 1]
+    if link.first != mark || link.last != mark { return .None }
+    if after > 1 && draft.links[after - 2].owner == link.owner { return .None }
+    if after < draft.links.len() && draft.links[after].owner == link.owner { return .None }
+    draft.first_claim.lookup(link.owner)
+}
+
+// After deleting a number, an alternative or a range operator can be
+// stranded immediately before the sole remaining 請求項 keyword.
+priv fn jp_connector(s: str) -> bool {
+    let end = trimmed_end(s)
+    let at = end
+    for _ in 0..6 {
+        if at == 0 { break }
+        at = s.floor_char_boundary(at - 1)
+        if jp_alternative(s, at) == .Some(end) || range_operator(s, at) == .Some(end) { return true }
+    }
+    s[..end].ends_with("ー")
+}
+
+// Accept a narrower grammar than navigation. In particular an unfinished
+// list, a wrapped introducer or a following measurement can be ambiguous.
+priv fn explicit_reference(s: str, n: Number, final_line: bool) -> bool {
+    let tail = spaces(s, n.end)
+    let suffix: view str = s[tail..]
+    let lead: view str = s[..trimmed_end(s[..n.start])]
+    if !lead.ends_with("請求項") || jp_connector(lead[..lead.len() - "請求項".len()]) { return false }
+    if suffix.starts_with("の") {
+        let next = spaces(suffix, "の".len())
+        if suffix.matches_at(next, "いずれ") || suffix.matches_at(next, "何れ") ||
+            suffix.matches_at(next, "うち") || digit(suffix, next).is_some() { return false }
+    }
+    suffix.starts_with("に記載") || suffix.starts_with("で規定") || suffix.starts_with("の") ||
+        (final_line && (suffix == "。" || suffix.is_empty()))
+}
+
+priv fn repair_width(doc: heme.Document, mark: Mark, owner: Claim) -> Option<bool> {
+    let line = mark.range.start.line
+    let raw = doc.line(line)?
+    let base = doc.line_start(line)?
+    let last = owner.block.end
+    let stop = if line == last.line { doc.offset_at(last)? - base } else { comment_start(raw) }
+    let s: view str = raw[..trimmed_end(raw[..stop])]
+    let start = doc.offset_at(mark.range.start)? - base
+    if start >= s.len() { return .None }
+    let n = number(s, start)?
+    if n.id != mark.id || doc.line_range(line, start, n.end)? != mark.range { return .None }
+    let final = doc.line(last.line)?
+    let end = doc.offset_at(last)? - doc.line_start(last.line)?
+    let body: view str = final[..trimmed_end(final[..end])]
+    if mark.range.end != last && !body.ends_with("。") && !body.ends_with(".") { return .None }
+    if line > owner.heading.range.start.line && s.matches_at(spaces(s, 0), "請求項") {
+        let prev = doc.line(line - 1)?
+        if jp_connector(prev[..comment_start(prev)]) { return .None }
+    }
+    let wide = s.byte(start) >= 128
+    if s[start..n.end] != digits(n.id, wide) || !explicit_reference(s, n, line == last.line) {
+        return .None
+    }
+    .Some(wide)
+}
+
+// Component labels such as （Ａ） are ordinary Japanese claim text.
+priv fn jp_status(s: str) -> bool {
+    if s.is_empty() { return false }
+    let at = if s.starts_with("（") || s.starts_with("(") || s.starts_with("【") ||
+        s.starts_with("［") || s.starts_with("[") { spaces(s, std.text.scalar_len(s.byte(0))) } else { 0 }
+    s.matches_at(at, "削除") || s.matches_at(at, "欠番") || s.matches_at(at, "取消") ||
+        s.matches_at(at, "補正") || s.matches_at(at, "取下")
+}
+
+// A standalone deletion marker can explain a missing heading. A label
+// at the start of a claim body is also enough to withhold edits.
+priv fn has_status(draft: Draft) -> bool {
+    if draft.amendment_marker { return true }
+    for claim in draft.claims {
+        if jp_status(claim.preview) { return true }
+    }
+    false
+}
+
+// Keep the identifying excerpt on one line. Skip previews with direction
+// controls or editor icon syntax that could misrepresent a menu entry.
+priv fn safe_excerpt(s: str) -> bool {
+    if s.is_empty() || s.contains("$(") { return false }
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == 0x061c || (c >= 0x200b && c <= 0x200f) ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { return false }
+    }
+    true
+}
+
+// Long claims can start with identical wording. If the ordinary excerpt
+// collides, move the window to the first differing word or character.
+priv fn repair_excerpt(draft: Draft, shown: Vec<u64>, index: u64) -> str {
+    let s = draft.claims[index].preview
+    let limit: u64 = 24
+    let prefix = bounded_excerpt(s, limit)
+    let shared: u64 = 0
+    for other in shown {
+        if other == index { continue }
+        let next = draft.claims[other].preview
+        if s == next || bounded_excerpt(next, limit) != prefix { continue }
+        let n: u64 = 0
+        while n < s.len() && n < next.len() && s.byte(n) == next.byte(n) { n += 1 }
+        shared = std.num.max(shared, s.floor_char_boundary(n))
+    }
+    if shared == 0 { return prefix }
+    for _ in 0..8 {
+        if shared == 0 { break }
+        shared = s.floor_char_boundary(shared - 1)
+    }
+    "…${bounded_excerpt(s[shared..], limit - 1)}"
+}
+
+priv fn repair_candidates(doc: heme.Document, draft: Draft, selection: heme.Range) -> Vec<Repair> from {} {
+    if draft.limited || draft.incomplete_heading || !draft.ambiguous.is_empty() || doc.language_id() != JP_LANGUAGE {
+        return []
+    }
+    let .Some(mark) = selected_missing(draft, selection) else { return [] }
+    if draft.first_claim.contains(mark.id) || doc.offset_at(selection.start).is_none() { return [] }
+    let .Some(owner) = single_owner(draft, mark) else { return [] }
+    let source = draft.claims[owner]
+    if source.reference_words != 1 { return [] }
+    let .Some(wide) = repair_width(doc, mark, source) else { return [] }
+    if owner == 0 || has_status(draft) { return [] }
+
+    // Offer earlier numbers in document order without ranking. A dependent
+    // choice must itself lead through single, resolved, earlier references.
+    let accepted = Set.new<u64>()
+    let shown: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..owner {
+        let claim = draft.claims[i]
+        let id = claim.heading.id
+        let start = next
+        while next < draft.links.len() && draft.links[next].owner == id { next += 1 }
+        if id >= source.heading.id || claim.reference_words != next - start || !safe_excerpt(claim.preview) { continue }
+        if next > start {
+            let link = draft.links[start]
+            if next != start + 1 || link.first != link.last || link.first.id >= id || !accepted.contains(link.first.id) {
+                continue
+            }
+        }
+        let _ = accepted.insert(id)
+        if shown.len() < MAX_REPAIRS { shown.push(i) }
+    }
+    let result: Vec<Repair> = []
+    let omitted = accepted.len() - shown.len()
+    for i in shown {
+        let id = draft.claims[i].heading.id
+        let name = label(id)
+        let snippet = repair_excerpt(draft, shown, i)
+        let title = "引用を$nameに変更 — $snippet"
+        if omitted > 0 && result.len() + 1 == shown.len() {
+            title.push("（ほか${digits(omitted, true)}件省略）")
+        }
+        let edit = heme.TextEdit { range: mark.range, new_text: digits(id, wide) }
+        let warning = missing_warning(mark, .Some(source.heading.id))
+        result.push(Repair { title, edit, warning })
+    }
+    result
+}

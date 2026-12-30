@@ -1,0 +1,88 @@
+namespace jppatentls
+
+// The number after a keyword starts a new group. The next two kinds
+// continue that group, preserving duplicates and compact interval endpoints.
+@derive(Copy, Eq)
+priv enum Part { First, Alternative, Endpoint }
+
+@derive(Copy)
+priv struct Slot { at: u64, part: Part, after_comma: bool = false }
+
+priv fn first_slot(s: str, from: u64) -> Option<Slot> {
+    let at = from
+    while at < s.len() {
+        let .Ok(start) = try s.find_from("請求項", at) else { return .None }
+        if intro_digits(s, start) is .Some(digits) {
+            return .Some(Slot { at: digits, part: .First })
+        }
+        // A repeated keyword can still belong to the publication, as in
+        // 特許文献１の請求項２又は請求項３. Skip exactly its list or range,
+        // then resume at the next independent keyword on this line.
+        at = spaces(s, start + "請求項".len())
+        let part: Part = .First
+        while number(s, at) is .Some(n) {
+            let .Some(next) = continuation(s, part, n.end) else { at = n.end; break }
+            at = next.at
+            part = next.part
+        }
+    }
+    .None
+}
+
+priv fn continuation(s: str, part: Part, end: u64) -> Option<Slot> {
+    if part != .Endpoint && after_range(s, end) is .Some(next) {
+        return .Some(Slot { at: next, part: .Endpoint })
+    }
+    let tail = end
+    if part == .Endpoint {
+        let at = spaces(s, end)
+        if s.matches_at(at, "まで") { tail = at + "まで".len() }
+    }
+    after_list(s, tail)
+}
+
+priv fn following_slot(s: str, slot: Slot, end: u64) -> Option<Slot> {
+    if continuation(s, slot.part, end) is .Some(next) { return .Some(next) }
+    first_slot(s, end)
+}
+
+// A wrapped reference must be waiting for a number. A heading always
+// takes precedence over an unfinished citation on the previous line.
+priv fn wrapped_slot(s: str, start: u64, pending: Option<Slot>) -> Option<Slot> {
+    let slot = pending?
+    let from = start
+    if slot.after_comma && jp_alternative(s, start) is .Some(join) {
+        from = spaces(s, join)
+        if from == s.len() { return .Some(Slot { at: from, part: .Alternative }) }
+    }
+    let named = intro_digits(s, from)
+    let at = named ?? from
+    let n = number(s, at)?
+    if slot.part != .First && named.is_none() && !bare_continuation(s, n, slot.part) { return .None }
+    .Some(Slot { at, part: slot.part })
+}
+
+// The exact same progression drives suggestions at an incomplete number.
+priv fn trailing_slot(prefix: str, initial: Option<Slot>) -> Option<Slot> {
+    let step = initial
+    while step is .Some(slot) {
+        if slot.at == prefix.len() { return .Some(slot) }
+        step = if number(prefix, slot.at) is .Some(n) {
+            following_slot(prefix, slot, n.end)
+        } else { first_slot(prefix, slot.at) }
+    }
+    .None
+}
+
+// Count even unparsed, external or partly deleted references. Repairs
+// require at most one explicit claim word, so the count can stop at two.
+priv fn reference_words(s: str, body: u64, seen: u64) -> u64 {
+    let count = seen
+    let at = body
+    while at < s.len() && count < 2 {
+        let .Ok(start) = try s.find_from("請求項", at) else { break }
+        at = start + "請求項".len()
+        count += 1
+    }
+    count
+}
