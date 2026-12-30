@@ -15,7 +15,15 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,15 +36,20 @@ jobs:
         with:
           node-version: '24.13.1'
           package-manager-cache: false
-      - run: shellcheck scripts/*.sh
+      - if: runner.os == 'Linux'
+        run: shellcheck scripts/*.sh
+      - if: runner.os == 'macOS'
+        run: command -v gtimeout || command -v timeout || brew install coreutils
       - run: scripts/fetch.sh
       - run: blood check --frozen
       - run: blood lint --frozen
       - run: blood test --frozen --engine native
       - run: blood test --frozen --engine vm
-      - run: blood test --frozen --engine native --seeds 4096
+      - if: runner.os == 'Linux'
+        run: blood test --frozen --engine native --seeds 4096
       - run: blood test --frozen --release
-      - run: blood test --frozen --asan
+      - if: runner.os == 'Linux'
+        run: blood test --frozen --asan
       - run: scripts/package.sh
       - run: node scripts/test-stdio.cjs
       - run: scripts/ci-vscode.sh
@@ -44,3 +57,11 @@ jobs:
         run: scripts/test-vscode.sh
       - name: Exercise only the extension contents shipped in the VSIX
         run: scripts/test-vscode.sh --packaged
+      - name: Attach the verified VS Code extension
+        if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: heme-jp-patent-${{ matrix.target }}
+          path: dist/heme-jp-patent-${{ matrix.target }}.vsix
+          if-no-files-found: error
+          retention-days: 14

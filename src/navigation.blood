@@ -118,9 +118,10 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
     .Some(heme.CompletionList { items, is_incomplete })
 }
 
-priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, _trigger: heme.CompletionTrigger)
+priv fn complete(mut session: Session, ctx: heme.Context, point: heme.Position, trigger: heme.CompletionTrigger)
     -> heme.Answer<heme.CompletionList> {
     let .Some(draft) = session.drafts.get_view(ctx.document.uri()) else { return .Empty }
-    let .Some(list) = suggestions(ctx.document, draft, point) else { return .Empty }
-    .Value(list)
+    if suggestions(ctx.document, draft, point) is .Some(list) { return .Value(move list) }
+    if phrase_completion(ctx.document, point, trigger) is .Some(words) { return .Value(move words) }
+    .Empty
 }

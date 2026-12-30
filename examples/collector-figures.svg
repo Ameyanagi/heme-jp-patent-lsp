@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="800" height="1070" viewBox="0 0 800 1070" role="img" aria-labelledby="title description">
+  <title id="title">検査片を備えた結露水回収板の模式図</title>
+  <desc id="description">架空の設計例。図１は上側の検査片２０と基板１０に３組の溝が並ぶ平面図。図２はＡ－Ａ線における検査溝２１の底と両側を被膜３０が覆う断面図。寸法を示すものではありません。</desc>
+  <defs>
+    <pattern id="hatch" width="10" height="10" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1 -1 M0 10L10 0 M9 11L11 9" stroke="black" stroke-width="1"/>
+    </pattern>
+    <pattern id="film" width="6" height="6" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1.2"/>
+    </pattern>
+    <marker id="arrow" markerUnits="userSpaceOnUse" refX="12" refY="4" markerWidth="13" markerHeight="8" orient="auto">
+      <path d="M0 0 L12 4 L0 8 Z"/>
+    </marker>
+    <g id="channel"><path d="M-22 110V540 M22 110V540"/></g>
+  </defs>
+  <rect width="800" height="1070" fill="white"/>
+  <g font-family="sans-serif" font-size="25" fill="black">
+    <text x="45" y="55">【図１】</text>
+    <text x="45" y="676">【図２】</text>
+    <g stroke="black" fill="none" stroke-width="2.4" stroke-linejoin="round">
+      <path d="M160 110H640V540H160Z"/>
+      <use xlink:href="#channel" x="250"/><use xlink:href="#channel" x="400"/><use xlink:href="#channel" x="550"/>
+      <path d="M160 219H640M160 229H640" stroke-width="1.5" stroke-dasharray="8 5"/>
+      <path d="M146 540H654V584H146Z M146 548H654 M146 576H654"/>
+      <path d="M199 130V165H301V130" stroke-width="1.6" stroke-dasharray="19 4 3 4"/>
+      <path d="M301 128V163" stroke-width="2" marker-end="url(#arrow)"/>
+      <path d="M199 128V163" stroke-width="2" marker-end="url(#arrow)"/>
+    </g>
+    <g fill="none" stroke="black" stroke-width="1.6">
+      <path d="M135 73L160 110M691 141L617 172M692 245L600 224M693 366L603 387M692 556L611 564"/>
+      <path d="M479 69L400 160M463 315L400 358"/>
+    </g>
+    <g fill="black">
+      <circle cx="617" cy="172" r="3"/><circle cx="600" cy="224" r="3"/><circle cx="603" cy="387" r="3"/>
+      <circle cx="611" cy="564" r="3"/><circle cx="400" cy="160" r="3"/><circle cx="400" cy="358" r="3"/>
+    </g>
+    <text x="112" y="74">1</text><text x="699" y="146">20</text><text x="699" y="254">22</text>
+    <text x="699" y="374">10</text><text x="699" y="564">12</text>
+    <text x="482" y="70">21</text><text x="470" y="319">11</text>
+    <text x="173" y="159">A</text><text x="310" y="159">A</text>
+    <g stroke="black" stroke-width="2.4" stroke-linejoin="round">
+      <path fill="url(#hatch)" d="M144 766H285V900H515V766H656V980H144Z"/>
+      <path fill="url(#film)" d="M285 766H299V886H501V766H515V900H285Z"/>
+    </g>
+    <g stroke="black" fill="none" stroke-width="1.6">
+      <path d="M188 716L223 823 M397 731V831 M570 717L508 852"/>
+    </g>
+    <circle cx="223" cy="823" r="3"/><circle cx="397" cy="831" r="3"/><circle cx="508" cy="852" r="3"/>
+    <text x="163" y="707">20</text><text x="381" y="721">21</text><text x="563" y="708">30</text>
+    <text x="400" text-anchor="middle" y="1040" font-size="16">編集練習用の架空の設計例　・　縮尺は任意</text>
+  </g>
+</svg>

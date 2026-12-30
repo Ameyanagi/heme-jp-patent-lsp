@@ -2,14 +2,14 @@
   "name": "heme-jp-patent",
   "displayName": "Heme JP Patent",
   "description": "%description%",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "ameyanagi",
   "private": true,
   "license": "(MIT OR Apache-2.0)",
   "repository": { "type": "git", "url": "https://github.com/Ameyanagi/heme-jp-patent-lsp.git" },
   "files": [
     "LICENSE.txt", "extension.cjs", "language-configuration.json", "bin/heme-jp-patent-lsp",
-    "package.nls.json", "package.nls.ja.json", "l10n/bundle.l10n.ja.json", "examples/dew.jppat", "node_modules/**"
+    "package.nls.json", "package.nls.ja.json", "l10n/bundle.l10n.ja.json", "examples/dew.jppat", "examples/collector.jppat", "node_modules/**"
   ],
   "engines": {
     "vscode": "^1.91.0"
@@ -18,7 +18,8 @@
   "l10n": "./l10n",
   "activationEvents": [
     "onLanguage:heme-patent-jp",
-    "onCommand:heme-jp-patent.openExample"
+    "onCommand:heme-jp-patent.openExample",
+    "onCommand:heme-jp-patent.openSpecification"
   ],
   "capabilities": {
     "virtualWorkspaces": false,
@@ -32,6 +33,11 @@
         "command": "heme-jp-patent.openExample",
         "category": "Heme JP Patent",
         "title": "%command.openExample%"
+      },
+      {
+        "command": "heme-jp-patent.openSpecification",
+        "category": "Heme JP Patent",
+        "title": "%command.openSpecification%"
       }
     ],
     "configurationDefaults": {
@@ -47,7 +53,9 @@
         "id": "heme-patent-jp",
         "aliases": [
           "Japanese Patent Claims",
-          "特許請求の範囲"
+          "特許請求の範囲",
+          "日本語特許明細書",
+          "Japanese Patent Specification"
         ],
         "extensions": [
           ".jppat"

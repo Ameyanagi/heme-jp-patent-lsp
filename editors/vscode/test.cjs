@@ -318,8 +318,22 @@ function serverPids(extension) {
   const app = fs.realpathSync(extension.extensionPath)
   assert.equal(app, fs.realpathSync(process.env.JP_PATENT_TEST_EXTENSION))
   const binary = path.join(app, 'bin', 'heme-jp-patent-lsp')
-  // Inspect only this Linux test host's own children. No workspace command,
+  // Inspect only the test host's own children. No workspace command,
   // PATH lookup or mock client can pass in place of the bundled executable.
+  if (process.platform === 'darwin') {
+    const { execFileSync } = require('node:child_process')
+    const ids = execFileSync('/bin/ps', ['-axo', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n')
+    const children = ids.map(line => line.trim().split(/\s+/).map(Number))
+      .filter(([pid, ppid]) => ppid === process.pid && Number.isSafeInteger(pid) && pid > 1)
+    return children.filter(([pid]) => {
+      try {
+        const names = execFileSync('/usr/sbin/lsof', ['-nP', '-a', '-p', String(pid), '-d', 'cwd,txt', '-Ffn'],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')
+        return names.includes('p' + pid) && names.includes('n' + binary) &&
+          names[names.indexOf('fcwd') + 1] === 'n' + path.dirname(binary)
+      } catch { return false }
+    }).map(([pid]) => pid)
+  }
   const children = fs.readFileSync(`/proc/${process.pid}/task/${process.pid}/children`, 'utf8').trim().split(/\s+/)
   return children.filter(pid => {
     try {
@@ -367,12 +381,13 @@ function checkCommands(extension) {
   const { activationEvents, contributes, displayName } = extension.packageJSON
   assert.equal(extension.id, 'ameyanagi.heme-jp-patent')
   assert.equal(displayName, 'Heme JP Patent')
-  assert.deepEqual([...activationEvents].sort(), [`onLanguage:${sample.id}`, `onCommand:${sample.command}`].sort())
+  assert.deepEqual([...activationEvents].sort(), [`onLanguage:${sample.id}`, `onCommand:${sample.command}`, 'onCommand:heme-jp-patent.openSpecification'].sort())
   assert.equal(contributes.languages.length, 1)
   assert.equal(contributes.languages[0].id, sample.id)
   assert.deepEqual(contributes.languages[0].extensions, ['.jppat'])
   assert.deepEqual(Object.keys(contributes.configurationDefaults), ['[heme-patent-jp]'])
-  assert.equal(contributes.commands.length, 1)
+  assert.equal(contributes.commands.length, 2)
+  assert.equal(contributes.commands[1].command, 'heme-jp-patent.openSpecification')
   const [item] = contributes.commands
   assert.equal(item.command, sample.command)
   assert.equal(item.category, 'Heme JP Patent')
@@ -381,6 +396,7 @@ function checkCommands(extension) {
   const japanese = json('package.nls.ja.json')
   assert.deepEqual(Object.keys(japanese).sort(), Object.keys(json('package.nls.json')).sort())
   assert.equal(japanese[manifest.contributes.commands[0].title.slice(1, -1)], '日本の請求項のサンプルを開く')
+  assert.equal(japanese['command.openSpecification'], '明細書のサンプルを開く')
   const messages = json('l10n/bundle.l10n.ja.json')
   assert.equal(messages['Heme JP Patent active'], 'Heme JP Patent 実行中')
   const source = fs.readFileSync(path.join(extension.extensionPath, 'extension.cjs'), 'utf8')
@@ -456,6 +472,105 @@ async function openExamples(extension, folder) {
   }
 }
 
+function token(doc, text) {
+  const at = doc.getText().indexOf(text)
+  assert.ok(at >= 0, 'Expected passage ' + text)
+  return new vscode.Range(doc.positionAt(at), doc.positionAt(at + text.length))
+}
+
+async function specHover(doc, range) {
+  const results = await run('Hover', doc.uri, range.start)
+  // The language client escapes ASCII spaces in a plain-text hover for Markdown.
+  return results.flatMap(item => item.contents.map(part => part.value ?? part)).join('\n').replaceAll('&nbsp;', ' ')
+}
+
+async function exerciseSpecification(folder) {
+  const original = fs.readFileSync(path.join(folder, 'collector.jppat'), 'utf8')
+  // A snippet or an argument supplied by another extension cannot choose a file.
+  await vscode.commands.executeCommand('heme-jp-patent.openSpecification', '../unrelated.uspat')
+  const editor = vscode.window.activeTextEditor
+  const doc = editor.document
+  assert.ok(doc.isUntitled && doc.isDirty && doc.languageId === sample.id)
+  assert.equal(doc.getText(), original)
+  const innermost = token(doc, 'さらに好ましくは')
+  assert.ok(editor.selection.active.isEqual(innermost.start))
+  const outlines = await run('DocumentSymbol', doc.uri)
+  assert.equal(outlines.filter(item => item.name.startsWith('請求項')).length, 4)
+  assert.equal(diagnostics(doc).length, 0)
+  const overview = await specHover(doc, innermost)
+  for (const fragment of ['１８０００ｎｍ', '18 μm', '実施例３', '範囲内', '比較例１', '請求項４']) {
+    assert.ok(overview.includes(fragment), fragment + ' missing from ' + overview)
+  }
+  const main = token(doc, '１０μｍ以上３０μｍ未満')
+  assert.match(await specHover(doc, main), /上限を含まない/)
+  const example = token(doc, '１８０００ｎｍ')
+  const defs = await run('Definition', doc.uri, example.start)
+  assert.equal(defs.length, 1)
+  assert.ok(defs[0].range.isEqual(main))
+  const refs = await run('Reference', doc.uri, main.start)
+  assert.ok(refs.some(item => item.range.isEqual(example)))
+  assert.ok(refs.every(item => item.uri.toString() === doc.uri.toString()))
+  const parentValue = token(doc, '２２μｍ以下')
+  const digits = new vscode.Range(parentValue.start, parentValue.start.translate(0, 2))
+  assert.ok(await editor.edit(change => change.replace(digits, '１９')))
+  await waitFor(() => diagnostics(doc).some(d => codeOf(d) === 'preference-range'), 'No narrowing warning')
+  const [warning] = diagnostics(doc)
+  assert.equal(diagnostics(doc).length, 1)
+  assert.equal(doc.getText(warning.range), '１７μｍ以上２０μｍ以下')
+  assert.ok(warning.message.includes('１９μｍ') && warning.message.includes('上限'))
+  assert.equal(doc.getText(warning.relatedInformation[0].location.range), '１５μｍ以上１９μｍ以下')
+  assert.deepEqual(await fixes(doc, warning.range), [])
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(), original)
+  await waitFor(() => diagnostics(doc).length === 0, 'Narrowing warning stayed after undo')
+  const cue = token(doc, '例えば')
+  const list = await specHover(doc, cue)
+  for (const phrase of ['金属の例示', '銅', '実施例１', '実施例３', '比較例１', 'アルミニウム', '実施例２',
+    'チタン', '例示のみ（実施例の記載なし）']) assert.ok(list.includes(phrase), phrase + ' missing from ' + list)
+  const copper = token(doc, '銅')
+  const matches = await run('Definition', doc.uri, copper.start)
+  assert.equal(matches.length, 3)
+  for (const match of matches) {
+    assert.equal(match.uri.toString(), doc.uri.toString())
+    assert.equal(doc.getText(match.range), '銅')
+    assert.ok(match.range.start.isAfter(copper.start))
+    const [source] = await run('Definition', doc.uri, match.range.start)
+    assert.ok(source.range.isEqual(copper))
+  }
+  assert.equal((await run('Reference', doc.uri, cue.start)).length, 7)
+  const titanium = token(doc, 'チタン')
+  assert.equal((await run('Definition', doc.uri, titanium.start)).length, 0)
+  assert.ok(await editor.edit(change => change.replace(matches[0].range, 'チタン')))
+  assert.match(await specHover(doc, titanium), /実施例１/)
+  assert.equal((await run('Definition', doc.uri, titanium.start)).length, 1)
+  await vscode.commands.executeCommand('undo')
+  assert.equal(doc.getText(), original)
+  assert.match(await specHover(doc, titanium), /例示のみ/)
+  console.log('Specification ranges, exact units, linked warning, alternatives, reverse definitions and Undo passed')
+
+  for (const [passage, prefix, trigger] of [[innermost, 'さらに好', '好'], [cue, '例え', 'え']]) {
+    assert.ok(await editor.edit(change => change.replace(passage, prefix)))
+    const point = passage.start.translate(0, prefix.length)
+    for (const mode of [undefined, trigger]) {
+      const items = await run('CompletionItem', doc.uri, point, mode)
+      const suggestion = items.items.find(item => item.detail === '明細書の表現')
+      assert.ok(suggestion, 'No suggestion for ' + prefix + ' with ' + mode)
+      const range = suggestion.range?.replacing ?? suggestion.range
+      assert.equal(doc.getText(range), prefix)
+      assert.ok(range.end.isEqual(point))
+      if (mode) {
+        assert.ok(await editor.edit(change => change.replace(range, suggestion.insertText)))
+        assert.equal(doc.getText(), original, 'Completion should preserve the following number or comma')
+      }
+    }
+    await vscode.commands.executeCommand('undo')
+    assert.equal(doc.getText(new vscode.Range(passage.start, point)), prefix)
+    await vscode.commands.executeCommand('undo')
+    assert.equal(doc.getText(), original)
+  }
+  console.log('Specification phrase completion preserves measurements and punctuation, triggered or invoked')
+}
+
 exports.run = async () => {
   const folder = process.env.JP_PATENT_TEST_SAMPLES
   assert.equal(vscode.workspace.workspaceFolders?.[0].uri.fsPath, folder)
@@ -484,6 +599,13 @@ exports.run = async () => {
   assert.equal(serverPids(extension).length, 0)
 
   // Exercise each activation event first in one of the isolated profiles.
+  if (process.env.JP_PATENT_TEST_START === 'specification') {
+    await exerciseSpecification(folder)
+    checkServer(extension)
+    assert.equal(vscode.workspace.isTrusted, false)
+    console.log('Heme JP Patent passed a cold specification command, links, range checks and drafting')
+    return
+  }
   if (process.env.JP_PATENT_TEST_START === 'command') {
     await openExamples(extension, folder)
     checkCommands(extension)

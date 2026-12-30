@@ -27,6 +27,8 @@ priv struct Claim {
 }
 
 priv struct Draft {
+    measures: Vec<MeasureEntry> = []
+    examples: Illustrations = Illustrations {}
     sectioned: bool = false
     amendment_marker: bool = false
     incomplete_heading: bool = false

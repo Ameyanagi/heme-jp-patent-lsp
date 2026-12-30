@@ -1,4 +1,5 @@
 {
-  "description": "Navigate and check numbered claim references in local Japanese patent drafts.",
-  "command.openExample": "Open Example"
+  "description": "Review ranges, examples and numbered claim references in Japanese patent drafts locally.",
+  "command.openExample": "Open Example",
+  "command.openSpecification": "Open Specification Example"
 }

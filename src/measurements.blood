@@ -1,0 +1,232 @@
+namespace jppatentls
+
+// Numerical comparisons belong to one named property in one open draft.
+// An example is a stated value, never evidence that a test took place.
+@derive(Copy, Eq)
+priv enum MeasureRole { Description, Claim, Example, Comparison, Ignore }
+
+@derive(Copy)
+priv enum StatedValue {
+    Interval { bounds: MeasureRange }
+    Point { quantity: Quantity }
+}
+
+priv struct MeasureEntry {
+    field: str
+    source: str
+    role: MeasureRole
+    tier: u64
+    parent: Option<u64>
+    value: StatedValue
+    raw: str
+    range: heme.Range
+    hit: heme.Range
+}
+
+priv struct MeasureScan {
+    role: MeasureRole = .Description
+    source: str = "明細書"
+    parent: Option<u64> = .None
+}
+
+priv const MEASURE_LIMIT: u64 = 4096
+
+priv fn tier_name(tier: u64) -> str {
+    match tier {
+        1 => "好ましくは",
+        2 => "より好ましくは",
+        3 => "さらに好ましくは",
+        _ => "基本範囲",
+    }
+}
+
+// Scope comes from the heading, not from a mention of an example in prose.
+priv fn measure_heading(mut state: MeasureScan, s: str, start: u64) -> u64 {
+    let bracket = s.matches_at(start, "【")
+    let paren = s.matches_at(start, "（実施例") || s.matches_at(start, "（比較例")
+    if !bracket && !paren { return start }
+    state.parent = .None
+    let close = if bracket { "】" } else { "）" }
+    let head = start + "【".len()
+    let .Ok(end) = try s.find_from(close, head) else { return s.len() }
+    let next = spaces(s, end + close.len())
+    let title: view str = s[head..end]
+    if title == "書類名" {
+        if s.matches_at(next, "明細書") { state.role = .Description; state.source = "明細書" }
+        else if s.matches_at(next, "特許請求の範囲") { state.role = .Claim; state.source = "特許請求の範囲" }
+        else { state.role = .Ignore }
+        return s.len()
+    }
+    if state.role == .Ignore { return s.len() }
+    if title.len() > 96 { return s.len() }
+    if digit(title, 0).is_some() {
+        if state.role == .Description { state.source = s[start..end + close.len()].clone() }
+    } else if title.starts_with("請求項") {
+        state.role = .Claim
+        state.source = title.to_owned()
+    } else if title.starts_with("比較例") || title.starts_with("実施例") {
+        state.role = if title.starts_with("比較例") { .Comparison } else { .Example }
+        state.source = title.to_owned()
+    } else {
+        state.role = .Description
+        state.source = title.to_owned()
+    }
+    next
+}
+
+priv fn property_start(s: str, end: u64) -> u64 {
+    let start = end
+    while start > 0 && end - start < 96 {
+        let i = s.floor_char_boundary(start - 1)
+        let c = std.text.decode_char(s, i).c
+        if !((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x30a1 && c <= 0x30fa) ||
+            (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 0x3055 || c == 0x30fc) { break }
+        start = i
+    }
+    if end - start >= 96 { return end }
+    for word in ["前記", "上記", "当該"] {
+        if s.matches_at(start, word) && start + word.len() <= end { return start + word.len() }
+    }
+    start
+}
+
+priv fn range_cue(s: str, after: u64) -> (u64, u64) {
+    let left: view str = s[..after]
+    for phrase in ["さらに好ましくは", "更に好ましくは", "より好ましくは", "好ましくは"] {
+        if left.ends_with(phrase) {
+            let tier: u64 = if phrase == "好ましくは" { 1 } else if phrase == "より好ましくは" { 2 } else { 3 }
+            return (tier, after - phrase.len())
+        }
+    }
+    (0, after - "は".len())
+}
+
+priv fn range_connector(gap: str) -> bool {
+    if gap.len() > 96 { return false }
+    let start = spaces(gap, 0)
+    if start == gap.len() { return true }
+    let rest: view str = gap[start..trimmed_end(gap)]
+    match rest {
+        "。" | "、" | "，" | "," | "である。" | "であり、" | "であって、" | "とする。" | "とし、" => true,
+        _ => false,
+    }
+}
+
+priv fn signed_digit(s: str, at: u64) -> bool {
+    if digit(s, at).is_some() { return true }
+    for sign in ["-", "−", "－", "+", "＋"] {
+        if s.matches_at(at, sign) && digit(s, spaces(s, at + sign.len())).is_some() { return true }
+    }
+    false
+}
+
+// Only stop at a recognizable affirmative predicate. For example, a
+// value before ではない is not a measurement of that example.
+priv fn measure_predicate(s: str, at: u64) -> bool {
+    for tail in ["である", "であり", "であって", "とする", "とした", "とし", "とし得る",
+        "となる", "に設定した", "に調整した", "の範囲である"] {
+        if !s.matches_at(at, tail) { continue }
+        let after = spaces(s, at + tail.len())
+        // A claim can end in an attributive clause (…である板。).
+        // Require a noun start so であるとは限らない stays unrecognized.
+        if tail == "である" && after < s.len() {
+            let c = std.text.decode_char(s, after).c
+            if (c >= 0x4e00 && c <= 0x9fff) || (c >= 0x30a1 && c <= 0x30fa) { return true }
+        }
+        if after == s.len() || s.matches_at(after, "。") || s.matches_at(after, "、") ||
+            s.matches_at(after, "，") || s.matches_at(after, ",") || s.matches_at(after, "）") { return true }
+    }
+    false
+}
+
+// Bound scanning before attempting strict parsing. In particular, do not
+// truncate an unfamiliar unit, decimal or approximation to a bare number.
+priv fn measure_end(s: str, from: u64) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if i - from > 512 { return .None }
+        let c = std.text.decode_char(s, i)
+        if c.c == 0x3001 || c.c == 44 || c.c == 0xff0c {
+            let left: view str = s[from..trimmed_end(s[..i])]
+            if (left.ends_with("以上") || left.ends_with("超")) && signed_digit(s, spaces(s, i + c.len)) {
+                i += c.len
+                continue
+            }
+            if c.c != 0x3001 && digit(s, i + c.len).is_some() { return .None }
+            break
+        }
+        if c.c == 0x3002 || c.c == 0xff09 || c.c == 41 || c.c == 0xff1b || c.c == 59 ||
+            ((s.matches_at(i, "で") || s.matches_at(i, "と") || s.matches_at(i, "の") ||
+              s.matches_at(i, "に")) && measure_predicate(s, i)) { break }
+        i += c.len
+    }
+    let end = trimmed_end(s[..i])
+    if end <= from || end - from > 512 { return .None }
+    .Some(end)
+}
+
+priv fn stated_value(raw: str, role: MeasureRole) -> Option<StatedValue> {
+    if parse_measure_range(raw) is .Some(bounds) { return .Some(.Interval(bounds)) }
+    if role == .Example || role == .Comparison { return .Some(.Point(parse_quantity(raw)?)) }
+    .None
+}
+
+priv fn measure_line(doc: heme.Document, mut cursor: heme.PositionCursor, line: u64, s: str,
+    mut state: MeasureScan, mut out: Vec<MeasureEntry>) {
+    let start = spaces(s, 0)
+    if start == s.len() { state.parent = .None; return }
+    let begin = measure_heading(mut state, s, start)
+    if state.role == .Ignore || begin == s.len() { return }
+    let origin = doc.line_start(line) ?? 0
+    let i = begin
+    let prior_end = begin
+    while i < s.len() && out.len() <= MEASURE_LIMIT {
+        let particle = i
+        i += std.text.scalar_len(s.byte(i))
+        if !s.matches_at(particle, "は") && !s.matches_at(particle, "が") && !s.matches_at(particle, "を") { continue }
+        let at = spaces(s, i)
+        if s.matches_at(at, "、") || s.matches_at(at, "，") { at = spaces(s, at + "、".len()) }
+        if !signed_digit(s, at) { continue }
+        let .Some(end) = measure_end(s, at) else { continue }
+        let raw: view str = s[at..end]
+        let .Some(value) = stated_value(raw, state.role) else { continue }
+        let (tier, cue) = range_cue(s, i)
+        let name_end = trimmed_end(s[..cue])
+        let name = property_start(s, name_end)
+        let field = ""
+        let parent: Option<u64> = .None
+        if tier == 0 {
+            if name == name_end { continue }
+            let property: view str = s[name..name_end]
+            field = property.to_owned()
+        } else if state.parent is .Some(previous) && prior_end <= cue &&
+            range_connector(s[prior_end..cue]) && out[previous].tier < tier &&
+            out[previous].value is .Interval && value is .Interval {
+            field = out[previous].field.clone()
+            parent = .Some(previous)
+        } else { continue }
+        let trigger = if tier == 0 { name } else { cue }
+        let .Some(first) = cursor.at(origin + trigger) else { continue }
+        let .Some(span) = cursor.range(origin + at, origin + end) else { continue }
+        state.parent = .Some(out.len())
+        out.push(MeasureEntry {
+            field, role: state.role, source: state.source.clone(), tier, parent, value
+            range: span, raw: raw.to_owned(), hit: heme.Range { start: first, end: span.end }
+        })
+        i = end
+        prior_end = end
+    }
+    if !range_connector(s[prior_end..]) { state.parent = .None }
+}
+
+priv fn measurements(doc: heme.Document) -> Vec<MeasureEntry> from {} {
+    let out: Vec<MeasureEntry> = []
+    let state = MeasureScan {}
+    let cursor = doc.positions()
+    for line in 0..doc.line_count() {
+        let .Some(text) = doc.line(line) else { continue }
+        measure_line(doc, mut cursor, line, text[..comment_start(text)], mut state, mut out)
+        if out.len() > MEASURE_LIMIT { return [] }
+    }
+    out
+}

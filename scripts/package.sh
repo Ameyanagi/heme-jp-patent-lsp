@@ -2,13 +2,10 @@
 # Build locally. No publishing, signing, or global installation.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $(uname -sm) != 'Linux x86_64' ]]; then
-  echo 'This package includes a native Linux x64 server. Build on Linux x86_64.' >&2
-  exit 1
-fi
+platform=$(scripts/target.sh)
 scripts/build.sh
 mkdir -p dist
-archive="$PWD/dist/heme-jp-patent-linux-x64.vsix"
+archive="$PWD/dist/heme-jp-patent-$platform.vsix"
 (
   # VS Code exposes this text in the extension details. Keep the two
   # original-code licenses distinct from upstream notices.
@@ -26,14 +23,18 @@ archive="$PWD/dist/heme-jp-patent-linux-x64.vsix"
     cat THIRD-PARTY-NOTICES.md
   } > "$license_file"
   cd editors/vscode
-  node_modules/.bin/vsce package --target linux-x64 --out "$archive"
+  node_modules/.bin/vsce package --target "$platform" --out "$archive"
 )
 unzip -p "$archive" extension/bin/heme-jp-patent-lsp | cmp - editors/vscode/bin/heme-jp-patent-lsp
 unzip -p "$archive" extension/extension.cjs | cmp - editors/vscode/extension.cjs
-unzip -p "$archive" extension/examples/dew.jppat | cmp - examples/dew.jppat
+for name in collector dew; do
+  unzip -p "$archive" "extension/examples/$name.jppat" | cmp - "examples/$name.jppat"
+done
 # Catch a stale binary or sample in a packaged build.
 test "$(unzip -Z1 "$archive" 'extension/bin/*')" = extension/bin/heme-jp-patent-lsp
-test "$(unzip -Z1 "$archive" 'extension/examples/*')" = extension/examples/dew.jppat
+unzip -Z1 "$archive" 'extension/examples/*' | LC_ALL=C sort | diff -u <(
+  printf '%s\n' extension/examples/collector.jppat extension/examples/dew.jppat
+) -
 for translation in package.nls.json package.nls.ja.json l10n/bundle.l10n.ja.json; do
   unzip -p "$archive" "extension/$translation" | cmp - "editors/vscode/$translation"
 done

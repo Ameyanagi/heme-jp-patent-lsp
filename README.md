@@ -1,6 +1,6 @@
 # Heme JP Patent
 
-Navigate numbered references in Japanese patent claim drafts. Heme JP Patent indexes each open document separately, warns about broken links and offers edits you can review. The server runs locally over standard I/O. The VS Code extension works in Restricted Mode.
+Compare numeric ranges, track explicit examples and navigate claim references in Japanese patent drafts. Heme JP Patent indexes each open document separately, warns about broken links and offers edits you can review. The server runs locally over standard I/O. The VS Code extension works in Restricted Mode.
 
 ```text
 【書類名】特許請求の範囲
@@ -16,12 +16,42 @@ This experimental editing aid checks limited structural patterns. It gives no le
 
 If you previously installed the combined extension, **uninstall `heme-local.heme-patent`** in that VS Code profile to avoid duplicate providers and warnings.
 
-Build the local, unsigned VSIX from the repository root on Linux x64. You need [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. The build fetches locked dependencies. The installed extension needs no runtime downloads.
+Build the local, unsigned VSIX from the repository root on Linux x64 or macOS 15+ on Apple silicon. You need [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. The build fetches locked dependencies. The installed extension needs no runtime downloads.
 
 ```sh
 scripts/package.sh
-code --install-extension "$PWD/dist/heme-jp-patent-linux-x64.vsix"
+code --install-extension "$PWD/dist/heme-jp-patent-$(scripts/target.sh).vsix"
 ```
+
+You can also download the VSIX for your platform from a successful [CI run](https://github.com/Ameyanagi/heme-jp-patent-lsp/actions/workflows/ci.yml). Extract the archive and select **Extensions: Install from VSIX**. Use **Cmd+Shift+P** on macOS or **Ctrl+Shift+P** on Linux for the Command Palette.
+
+## Try the specification example
+
+Choose **Heme JP Patent: Open Specification Example** in the Command Palette. The unsaved copy opens at `さらに好ましくは`. The example compares designs for a condensation collector with a detachable inspection strip. All values are fictional. No prototypes or measurements are reported.
+
+1. Hover over `さらに好ましくは`. Compare the stated examples with the 17 to 20 μm interval. Example 2 uses `１８０００ｎｍ` (18 μm). The comparison example is outside the interval. This alone raises no warning.
+2. Change the previous `２２μｍ以下` to `１９μｍ以下`. Only the inner `１７μｍ以上２０μｍ以下` is underlined. The warning points back to the preceding interval. Undo to clear it. There is no automatic numerical fix.
+3. Hover over `例えば` in paragraph 0007. Choose `銅` and press **F12** to see two examples and one comparison. From an example, **F12** returns to the listing. Titanium is listed without a matching statement.
+4. Replace `さらに好ましくは` with `さらに好` and choose the suggested wording. The existing `１７μｍ` remains intact. To request suggestions manually use **Trigger Suggest**. A short prefix such as `例え` also works before an existing Japanese comma.
+
+### 明細書のサンプルを試す
+
+コマンドパレットで **Heme JP Patent: 明細書のサンプルを開く** を選びます。架空の「検査片を備えた結露水回収板」を題材にしています。寸法は説明用の設計値で、実験データではありません。
+
+- **範囲を見比べる**　段落【００１０】の「さらに好ましくは」にマウスを置きます。１７～２０ μm の範囲に対して、実施例２の「１８０００ｎｍ」が「18 μm」として表示されます。冒頭の「３０μｍ未満」に戻ると、比較例１の３０ μm が上限を含まないため範囲外だと分かります。
+- **修正の影響を確認する**　「より好ましくは」の上限「２２」だけを「１９」に変更します。続く「１７μｍ以上２０μｍ以下」の警告を開くと、比較した箇所に移動できます。元に戻すと警告は消えます。
+- **例示をたどる**　段落【０００７】の「例えば」にマウスを置くと、銅、アルミニウム、チタンの記載先が分かります。「銅」で **F12** を押して実施例と比較例を確認し、実施例の「銅」で **F12** を押して戻ります。**Shift+F12** で参照先も一覧できます。
+- **定型文を補完する**　「さらに好ましくは」の部分を「さらに好」と打ち直し、候補を **Tab** で確定します。後ろの数値や読点は残ります。ほかに「例え」「本実施」「以下」などの書き出しや、見出しの「【発」も試せます。IME の確定後に候補が出ない場合は、コマンドパレットから **候補をトリガー** を実行します。
+
+同じ項目名の数値、明示された材料名、隣接する範囲表現を照合します。条件の一致、実施の有無、権利範囲や補正の可否は判断しません。文脈の異なる同名の項目が混在する場合は、元の記載を確認してください。
+
+The [complete example](examples/collector.jppat) includes a specification, four claims and an abstract. [Figures 1 and 2](examples/collector-figures.svg) show the aligned channels and a cross section of the coated inspection groove. Recognition is conservative.
+
+- The scanner handles adjacent `好ましくは`, `より好ましくは` and `さらに好ましくは` tiers, open and closed bounds, decimal values, nm, μm, mm, percentages and Celsius. It compares compatible units exactly. A bare wave dash leaves endpoint inclusion uncertain. Reversed or empty ranges are flagged separately. Approximation, rounding, and scientific or grouped notation are outside this grammar.
+- The material list links matching category and value labels to explicit statements such as `金属は銅である。`. A matching name alone cannot establish identical test conditions, disclosure, feasibility or legal support.
+- For each document the measurement and listing indexes are independently withheld above 4,096 entries. The scanner considers at most 24 alternatives per list. Range hovers show at most 16 other entries. At most 32 range warnings are added. Prose completion looks back at most 512 lines and 128 KiB for a recognized section. It does not fill in measurements or assert that any test was run.
+
+## Try the claim example
 
 1. Press **Ctrl+Shift+P** and choose **Heme JP Patent: Open Example**. Each invocation opens a fresh, unsaved copy with five claims. You can also open the saved [dew.jppat](examples/dew.jppat) directly.
 2. In **Outline**, choose `請求項２` and press **Shift+F12**. The references include the interval `１～３` in claim 4. Hover over an explicit reference for a preview, or use **F12** to visit its heading.
@@ -91,7 +121,7 @@ Local edits rescan from the preceding heading through the next unchanged heading
 
 ## Development and verification
 
-For the unpacked extension, run `scripts/build.sh` followed by `code --extensionDevelopmentPath="$PWD/editors/vscode" examples/dew.jppat`. The [CI workflow](.github/workflows/ci.yml) pins Node 24.13.1 and VS Code 1.151.1. Install ShellCheck, actionlint, Xvfb and xauth for the full local checks. Set `VSCODE_BIN` to desktop VS Code's executable if it is outside PATH.
+For the unpacked extension, run `scripts/build.sh` followed by `code --extensionDevelopmentPath="$PWD/editors/vscode" examples/dew.jppat`. The [CI workflow](.github/workflows/ci.yml) pins Node 24.13.1 and VS Code 1.151.1. Install ShellCheck, actionlint, Xvfb and xauth for the full local checks. The installed VSIX tests on macOS use native VS Code and GNU coreutils. Set `VSCODE_BIN` to desktop VS Code's executable if it is outside PATH.
 
 ```sh
 shellcheck scripts/*.sh
@@ -113,7 +143,7 @@ scripts/test-vscode.sh
 scripts/test-vscode.sh --packaged
 ```
 
-The property sweep compares incremental and fresh parses after arbitrary edits. The [stdio test](scripts/test-stdio.cjs) drives the compiled server directly against saved and unsaved examples, including unrelated language IDs, wrapped publication citations, status changes and exact versioned edits. Each editor run uses fresh Xvfb profiles in Restricted Mode and exercises cold starts by filename and command. The second run installs only the generated VSIX. Tests cover mode changes, an unrelated `.uspat`, server restart, navigation, completion, the `２` choice and one Undo, and verify that files and settings are unchanged.
+The property sweep compares incremental and fresh parses after arbitrary edits. The [stdio test](scripts/test-stdio.cjs) drives the compiled server directly against saved and unsaved examples, including unrelated language IDs, wrapped publication citations, status changes and exact versioned edits. Each editor run uses fresh profiles (Xvfb on Linux) in Restricted Mode and exercises cold starts by filename and both commands. The specification run checks exact units, linked ranges, reverse navigation, changed examples, automatic and manual completion, and Undo. The second run installs only the generated VSIX. Tests cover mode changes, an unrelated `.uspat`, server restart, navigation, completion, the `２` choice and one Undo, and verify that files and settings are unchanged.
 
 For [paired edit and full-parse benchmarks](src/benchmark_tests.blood), use `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. Both paths compute diagnostics. Timings exclude snapshot creation and editor communication.
 

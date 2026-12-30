@@ -9,10 +9,17 @@ const documentSelector = [
   { language, scheme: 'untitled' }
 ]
 
-async function openExample() {
-  const content = await readFile(path.join(__dirname, 'examples', 'dew.jppat'), 'utf8')
+async function openExample(file) {
+  const content = await readFile(path.join(__dirname, 'examples', file), 'utf8')
   const doc = await vscode.workspace.openTextDocument({ language, content })
-  await vscode.window.showTextDocument(doc, { preview: false })
+  const editor = await vscode.window.showTextDocument(doc, { preview: false })
+  if (file === 'collector.jppat') {
+    const at = doc.getText().indexOf('さらに好ましくは')
+    if (at < 0) return
+    const point = doc.positionAt(at)
+    editor.selection = new vscode.Selection(point, point)
+    editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenter)
+  }
 }
 
 function showState(status, state) {
@@ -24,7 +31,7 @@ function showState(status, state) {
   status.text = starting ? vscode.l10n.t('Heme JP Patent starting')
     : active ? vscode.l10n.t('Heme JP Patent active') : vscode.l10n.t('Heme JP Patent stopped')
   status.detail = starting || active
-    ? vscode.l10n.t('Local checks for claim references in this draft.')
+    ? vscode.l10n.t('Local checks for ranges, examples and claim references.')
     : vscode.l10n.t('Checks are unavailable. See Heme JP Patent in Output.')
 }
 
@@ -50,7 +57,10 @@ let client
 
 exports.activate = async context => {
   const status = vscode.languages.createLanguageStatusItem('heme-jp-patent.status', documentSelector)
-  context.subscriptions.push(status, vscode.commands.registerCommand('heme-jp-patent.openExample', openExample))
+  context.subscriptions.push(status,
+    vscode.commands.registerCommand('heme-jp-patent.openExample', () => openExample('dew.jppat')),
+    vscode.commands.registerCommand('heme-jp-patent.openSpecification', () => openExample('collector.jppat'))
+  )
   status.name = 'Heme JP Patent'
   showState(status, State.Starting)
 

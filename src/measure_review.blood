@@ -1,0 +1,113 @@
+namespace jppatentls
+
+priv fn compare_preferences(doc: heme.Document, entries: Vec<MeasureEntry>, mut notes: Vec<heme.Diagnostic>) {
+    let initial = notes.len()
+    for entry in entries {
+        if notes.len() >= initial + 32 { return }
+        let .Interval(inner) = entry.value else { continue }
+        if range_is_reversed(inner) {
+            notes.push(issue(entry.range, "empty-measure-range",
+                "${entry.field}の上下限が逆か、条件を満たす値がありません。", .Warning))
+            continue
+        }
+        let .Some(index) = entry.parent else { continue }
+        let outer = entries[index]
+        let .Interval(bounds) = outer.value else { continue }
+        let edge = match compare_ranges(bounds, inner) {
+            .LowerOutside => "下限",
+            .UpperOutside => "上限",
+            .BothOutside => "上下限",
+            _ => continue,
+        }
+        let category = tier_name(entry.tier)
+        let preceding = tier_name(outer.tier)
+        let warning = issue(entry.range, "preference-range",
+            "「$category」の$edgeが直前の範囲（${outer.raw}）から外れています。", .Warning)
+        warning.related_information.push(heme.RelatedInformation {
+            location: doc.location(outer.range), message: "比較した範囲（$preceding）　${outer.raw}"
+        })
+        notes.push(move warning)
+    }
+}
+
+priv fn measure_at(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<u64> {
+    let previous: Option<u64> = .None
+    for i in 0..entries.len() {
+        if entries[i].hit.contains(pos) { return .Some(i) }
+        if entries[i].hit.end == pos { previous = .Some(i) }
+    }
+    previous
+}
+
+priv fn point_summary(bounds: MeasureRange, quantity: Quantity) -> str {
+    let state = match classify_quantity(bounds, quantity) {
+        .Below => "範囲外（下限未満）",
+        .Above => "範囲外（上限超過）",
+        .Inside => "範囲内",
+        .OpenLower => "範囲外（下限を含まない）",
+        .OpenUpper => "範囲外（上限を含まない）",
+        .UncertainEndpoint => "端点を含むか要確認",
+        .Incompatible => "単位が異なるため比較せず",
+        .Reversed => "範囲の上下限を要確認",
+    }
+    if in_range_unit(quantity, bounds) is .Some(converted) { return "＝ $converted　$state" }
+    state
+}
+
+priv fn measure_hover(entries: Vec<MeasureEntry>, pos: heme.Position) -> Option<heme.Hover> from {} {
+    let index = measure_at(entries, pos)?
+    let focus = entries[index]
+    let name = if focus.tier == 0 { focus.source.clone() } else { tier_name(focus.tier) }
+    let text = "${focus.field}　$name　${focus.raw}　（${focus.range.start.line + 1}行）"
+    // Keep actual examples and comparisons above the fold in a short hover.
+    // The second pass adds neighboring tiers and claim language in source order.
+    let rows: u64 = 0
+    for points in [true, false] {
+        if focus.value is .Point && points { continue }
+        for i in 0..entries.len() {
+            if index == i { continue }
+            let item = entries[i]
+            if (item.value is .Point) != points || item.field != focus.field { continue }
+            if rows == 16 {
+                text.push("\nほかの記載は「参照を検索」で確認できます。")
+                rows += 1
+                break
+            }
+            let caption = if item.role == .Description { tier_name(item.tier) } else { item.source.clone() }
+            let comparison = ""
+            if focus.value is .Interval(bounds) && item.value is .Point(point) {
+                comparison = point_summary(bounds, point)
+            } else if focus.value is .Point(point) && item.value is .Interval(bounds) {
+                comparison = point_summary(bounds, point)
+            }
+            text.push("\n$caption　${item.raw}")
+            if !comparison.is_empty() { text.push("　$comparison") }
+            text.push("　（${item.range.start.line + 1}行）")
+            rows += 1
+        }
+        if rows > 16 { break }
+    }
+    text.push("\n\n同じ項目名の記載を比較。測定条件は原文で確認してください。")
+    .Some(heme.Hover { text, range: .Some(focus.hit) })
+}
+
+priv fn measure_locations(entries: Vec<MeasureEntry>, doc: heme.Document, pos: heme.Position,
+    definitions: bool, include: bool) -> Option<Vec<heme.Location>> from {} {
+    let index = measure_at(entries, pos)?
+    let focus = entries[index]
+    if definitions && focus.parent is .Some(outer) {
+        return .Some([doc.location(entries[outer].range)])
+    }
+    let targets: Vec<heme.Location> = []
+    for i in 0..entries.len() {
+        let item = entries[i]
+        if item.field != focus.field || (!include && i == index) { continue }
+        if definitions {
+            if focus.role == .Description {
+                if !(item.value is .Point) { continue }
+            } else if item.role != .Description || item.tier != 0 { continue }
+        }
+        targets.push(doc.location(item.range))
+    }
+    .Some(move targets)
+}

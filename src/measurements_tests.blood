@@ -1,0 +1,136 @@
+namespace jppatentls
+
+priv const COATING: str = "【書類名】明細書\n【００１０】\n　膜厚は１０μｍ以上３０μｍ未満である。好ましくは１２μｍ以上２５μｍ以下、より好ましくは１５μｍ以上２２μｍ以下、さらに好ましくは１７μｍ以上２０μｍ以下である。\n【実施例１】\n　膜厚は１２μｍである。\n【実施例２】\n　膜厚は１８０００ｎｍである。\n【比較例１】\n　膜厚は３０μｍである。\n【書類名】特許請求の範囲\n【請求項１】前記被膜の膜厚が１０μｍ以上３０μｍ未満である板。"
+
+test "preference chains show comparable examples and lead back to exact source ranges" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let c = heme.TestClient.with_options(move server(), move heme.TestOptions { encoding })?
+        let uri = "untitled:coat.jppat"
+        c.open(uri, JP_LANGUAGE, COATING)?
+        assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+        let doc = c.workspace().documents.get(uri).get()?
+        let base = doc.position_at(COATING.find("１０μｍ")?).get()?
+        let fine = doc.position_at(COATING.find("１７μｍ")?).get()?
+        let example = doc.position_at(COATING.find("１８０００")?).get()?
+        let main = c.hover(uri, base)?.get()?.contents.value
+        assert main.contains("比較例１") && main.contains("上限を含まない")
+        let detail = c.hover(uri, fine)?.get()?.contents.value
+        assert detail.contains("さらに好ましくは") && detail.contains("１８０００ｎｍ")
+        assert detail.contains("18 μm") && detail.contains("範囲内") && detail.contains("実施例１")
+        assert detail.contains("より好ましくは") && detail.contains("請求項１")
+        assert detail.find("比較例１")? < detail.find("基本範囲")?
+        assert detail.find("比較例１")? < detail.find("より好ましくは")?
+        let origins = c.definition(uri, example)?.get()?
+        assert origins.len() == 1 && origins[0].range.start == base
+        let sources = c.references(uri, fine, true)?.get()?
+        assert sources.len() == 8
+        let comparison = c.hover(uri, example)?.get()?.contents.value
+        assert comparison.contains("１７μｍ以上２０μｍ以下") && comparison.contains("範囲内")
+        c.shutdown()?
+    }
+}
+
+test "an edit of one intermediate preference checks the next range and clears on undo" {
+    let uri = "file:///test.jppat"
+    let c = heme.TestClient.new(move server())?
+    c.open(uri, JP_LANGUAGE, COATING)?
+    let doc = c.workspace().documents.get(uri).get()?
+    let a = COATING.find("２２μｍ")?
+    let b = COATING.find("１７μｍ")?
+    let bound = doc.range(a, a + "２２".len()).get()?
+    let offending = doc.range(b, b + "１７μｍ以上２０μｍ以下".len()).get()?
+    c.change(uri, move [heme.TextEdit { range: bound, new_text: "１９" }])?
+    let report = c.diagnostics(uri).get()?
+    assert report.version == .Some(2) && report.diagnostics.len() == 1
+    let note = report.diagnostics[0]
+    assert note.range == offending && note.code == .Some("preference-range")
+    assert note.message.contains("上限") && note.message.contains("１９μｍ")
+    assert note.related_information.len() == 1 && note.related_information[0].location.range.contains(bound.start)
+    assert c.code_actions(uri, offending)?.get()?.is_empty()
+    c.change(uri, move [heme.TextEdit { range: bound, new_text: "２２" }])?
+    assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+    c.close(uri)?
+    assert c.hover(uri, bound.start)?.is_none()
+    c.shutdown()?
+}
+
+test "unrelated numbers and new subjects do not create a preference conflict" {
+    let c = heme.TestClient.new(move server())?
+    let uri = "untitled:other"
+    c.open(uri, JP_LANGUAGE, "【書類名】明細書")?
+    for fragment in [
+        "膜厚は１～２μｍ。電圧は好ましくは５０～８０μｍ。",
+        "膜厚は１～２μｍ。\n【０００２】\n好ましくは３０～４０μｍである。",
+        "膜厚は１～２μｍ。温度を変える。好ましくは３０～４０μｍである。",
+        "膜厚は１～２μｍ。好ましくは３０～４０℃である。",
+        "膜厚は約１０μｍ以上２１μｍ以下、好ましくは３０μｍ以上４０μｍ以下。",
+        "膜厚は１～２μｍ。 // 好ましくは３０～４０μｍ",
+        "【実施例１】温度は２２℃である。\n【比較例１】温度は５０℃である。"
+    ] {
+        c.replace(uri, "【書類名】明細書\n$fragment")?
+        assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+    }
+    c.shutdown()?
+}
+
+test "measurement scanning rejects incomplete approximations and grouped digits instead of inventing a point" {
+    for value in ["1,200μm", "１，２００μｍ", "1,2", "約3mm", "４μｍ程度", "８±２μｍ", "５ｃｍ", "3mm以下",
+        "0.01質量%未満", "1e3", "１０ｍｍではない", "１０μｍとしない", "10μｍ以外"] {
+        let text = "【実施例１】\n　膜厚は$valueである。"
+        let doc = heme.Document.new("untitled:probe", JP_LANGUAGE.clone(), 1, move text, .Utf16)
+        assert measurements(doc).is_empty()
+    }
+}
+
+test "the parser handles punctuation, wrapped tiers and unambiguous bounds" {
+    let text = "【書類名】明細書\r\n【００１２】\r\n濃度は、１質量％以上、１０質量％未満であり、\r\n　好ましくは、２質量％以上１０質量％以下、\r\n　より好ましくは５質量％以上９質量％以下である。"
+    let doc = heme.Document.new("untitled:probe", JP_LANGUAGE.clone(), 1, move text, .Utf16)
+    let entries = measurements(doc)
+    assert entries.len() == 3 && entries[0].field == "濃度" && entries[2].tier == 2
+    assert entries[2].parent == .Some(1)
+    let notes: Vec<heme.Diagnostic> = []
+    compare_preferences(doc, entries, mut notes)
+    assert notes.len() == 1 && notes[0].range == entries[1].range
+    assert notes[0].related_information[0].location.range == entries[0].range
+    assert notes[0].message.contains("上限")
+}
+
+test "range wording with no named parameter does not attach to the prior paragraph" {
+    let text = "【書類名】明細書\n膜厚は１０～３０μｍである。\n温度は５０～８０℃である。さらに好ましくは５５～７０℃である。\n【比較例１】\n膜厚は３０μｍである。温度は− ５℃である。"
+    let doc = heme.Document.new("untitled:probe", JP_LANGUAGE.clone(), 1, move text, .Utf16)
+    let entries = measurements(doc)
+    assert entries.len() == 5
+    assert entries[2].field == "温度" && entries[2].parent == .Some(1)
+    assert entries[4].field == "温度"
+    let overview = measure_hover(entries, entries[0].range.start).get()?
+    assert overview.text.contains("端点を含むか要確認")
+    assert !overview.text.contains("７０℃")
+}
+
+test "empty intervals produce one precise warning and no manufactured repair" {
+    let uri = "untitled:equal.jppat"
+    let c = heme.TestClient.new(move server())?
+    c.open(uri, JP_LANGUAGE, "【書類名】明細書\n温度は１０℃以上１０℃未満である。")?
+    let warnings = c.diagnostics(uri).get()?.diagnostics
+    assert warnings.len() == 1 && warnings[0].code == .Some("empty-measure-range")
+    let span = warnings[0].range
+    assert c.code_actions(uri, span)?.get()?.is_empty()
+    c.replace(uri, "【書類名】明細書\n温度は１０℃以上１０℃以下である。")?
+    assert c.diagnostics(uri).get()?.diagnostics.is_empty()
+    c.shutdown()?
+}
+
+test "negative propositions do not turn into stated measurements" {
+    for ending in ["であるとは限らない。", "であるとはいえない。", "ではない。", "としない。", "に調整しない。"] {
+        let doc = heme.Document.new("untitled:probe", JP_LANGUAGE.clone(), 1,
+            "【実施例１】\n膜厚は１２μｍ$ending", .Utf16)
+        assert measurements(doc).is_empty()
+    }
+}
+
+test "a dense draft has no partial measurement index" {
+    let text = "【実施例１】\n"
+    for _ in 0..MEASURE_LIMIT + 1 { text.push("膜厚は１２μｍ。\n") }
+    let doc = heme.Document.new("untitled:probe", JP_LANGUAGE.clone(), 1, move text, .Utf16)
+    assert measurements(doc).is_empty()
+}

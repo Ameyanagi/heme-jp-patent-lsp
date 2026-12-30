@@ -169,7 +169,8 @@ test('Japanese drafts over stdio, including isolation, edits and undo', { timeou
   })
   assert.equal(init.serverInfo.name, 'Heme JP Patent')
   assert.equal(init.capabilities.positionEncoding, 'utf-16')
-  assert.deepEqual(init.capabilities.completionProvider.triggerCharacters, ['項'])
+  assert.deepEqual(init.capabilities.completionProvider.triggerCharacters,
+    ['項', 'ま', 'ら', '好', 'え', '挙', '発', '明', '下', '実'])
   assert.deepEqual(init.capabilities.codeActionProvider.codeActionKinds, ['quickfix'])
   send('initialized', {})
 

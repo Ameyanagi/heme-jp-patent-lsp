@@ -1,4 +1,5 @@
 {
-  "description": "日本語の特許請求の範囲を編集中に、請求項の引用先を手元で確認できます。",
-  "command.openExample": "日本の請求項のサンプルを開く"
+  "description": "日本語の明細書の数値範囲、実施例、例示と請求項の引用先をローカルで確認できます。",
+  "command.openExample": "日本の請求項のサンプルを開く",
+  "command.openSpecification": "明細書のサンプルを開く"
 }
