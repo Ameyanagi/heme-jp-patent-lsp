@@ -168,6 +168,7 @@ async function exercise(doc) {
   await exerciseRangeRepair(doc, edit)
   await exerciseDigitWidths(doc, edit)
   await exerciseExternalCitation(doc, edit)
+  await exerciseScopeChanges(doc, edit)
   await vscode.commands.executeCommand('workbench.action.files.revert')
   await waitFor(() => diagnostics(doc).length === 1 && doc.getText(diagnostics(doc)[0].range) === sample.missing,
     'Reverting the draft should restore its original warning')
@@ -259,19 +260,58 @@ async function exerciseWrappedLinks(doc, edit) {
 }
 
 async function exerciseExternalCitation(doc, edit) {
-  const text = '【請求項１】灯。\n【請求項２】特許第１２３４５６７号の請求項１又は請求項９に記載の灯。'
+  for (const group of [
+    '特許第１２３４５６７号の請求項１又は請求項９',
+    '特許文献１（特開平１０－１２３４５６号公報）の\n　請求項１、\n又は請求項９',
+    '国際公開第２０２４／１２３４５６号パンフレットの請求項１～\n請求項９'
+  ]) {
+    const text = '【請求項１】灯。\n【請求項２】' + group + 'に記載の灯。'
+    await edit(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text)
+    const point = doc.positionAt(text.indexOf('９'))
+    const symbols = await run('DocumentSymbol', doc.uri)
+    assert.equal(symbols.length, 2)
+    await waitFor(() => diagnostics(doc).length === 0, 'An external list cannot create local diagnostics')
+    const known = doc.positionAt(text.lastIndexOf('１'))
+    assert.equal((await run('Definition', doc.uri, known))?.length ?? 0, 0)
+    assert.equal((await run('Definition', doc.uri, point))?.length ?? 0, 0)
+    assert.deepEqual(await fixes(doc, new vscode.Range(point, point)), [])
+    await edit(new vscode.Range(point, point.translate(0, 1)), '')
+    const completions = await run('CompletionItem', doc.uri, point)
+    assert.ok(!completions.items.some(item => item.label === sample.name))
+  }
+}
+
+async function exerciseScopeChanges(doc, edit) {
+  const text = '【請求項１】灯。\n【請求項２】台。\n【請求項３】💡\n　請求項９に記載の灯。'
   await edit(new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text)
-  const point = doc.positionAt(text.indexOf('９'))
-  const symbols = await run('DocumentSymbol', doc.uri)
-  assert.equal(symbols.length, 2)
-  await waitFor(() => diagnostics(doc).length === 0, 'An external list cannot create local diagnostics')
-  const known = doc.positionAt(text.lastIndexOf('１'))
-  assert.equal((await run('Definition', doc.uri, known))?.length ?? 0, 0)
-  assert.equal((await run('Definition', doc.uri, point))?.length ?? 0, 0)
-  assert.deepEqual(await fixes(doc, new vscode.Range(point, point)), [])
-  await edit(new vscode.Range(point, point.translate(0, 1)), '')
-  const completions = await run('CompletionItem', doc.uri, point)
-  assert.ok(!completions.items.some(item => item.label === sample.name))
+  const digit = doc.positionAt(text.indexOf('９'))
+  const range = new vscode.Range(digit, digit.translate(0, 1))
+  const missing = () => diagnostics(doc).length === 1 && diagnostics(doc)[0].range.isEqual(range)
+  await waitFor(missing, 'The local reference should be checked')
+  assert.equal((await offeredFixes(doc, range)).length, 2)
+
+  const point = doc.lineAt(2).range.end
+  const source = '特許文献１の'
+  await edit(new vscode.Range(point, point), source)
+  await waitFor(() => diagnostics(doc).length === 0, 'The preceding line supplies an external source')
+  assert.deepEqual(await fixes(doc, range), [])
+  assert.ok(!(await run('CompletionItem', doc.uri, digit)).items.some(item => item.label === sample.second))
+  await edit(new vscode.Range(point, point.translate(0, source.length)), '')
+  await waitFor(missing, 'Removing the source should restore the local warning')
+  assert.equal((await offeredFixes(doc, range)).length, 2)
+
+  const body = doc.positionAt(text.indexOf('台'))
+  const marker = '（取り消し）'
+  await edit(new vscode.Range(body, body.translate(0, 2)), marker)
+  const choices = await run('CompletionItem', doc.uri, digit)
+  assert.ok(choices.items.some(item => item.label === sample.name))
+  assert.ok(!choices.items.some(item => item.label === sample.second))
+  assert.deepEqual(await fixes(doc, range), [])
+  await edit(new vscode.Range(body, body.translate(0, marker.length)), '台。')
+  assert.equal((await offeredFixes(doc, range)).length, 2)
+  await edit(new vscode.Range(point.translate(0, -2), point), '〔削除〕')
+  assert.deepEqual(await fixes(doc, range), [])
+  assert.ok(!(await run('CompletionItem', doc.uri, digit)).items.some(item => item.label === sample.name))
 }
 
 function serverPids(extension) {

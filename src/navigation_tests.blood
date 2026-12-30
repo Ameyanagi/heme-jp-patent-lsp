@@ -46,10 +46,10 @@ test "Japanese completion preserves digit width after an astral scalar and exclu
 
 test "offer numbers after keywords, range operators and list separators, never in a comment" {
     for prefix in ["請求項", "請求項１、２、又は ", "請求項１から ", "請求項１又は", "請求項１～", "請求項１及び／又は"] {
-        assert insertion_slot(prefix, 0).is_some()
+        assert trailing_slot(prefix, first_slot(prefix, 0)).is_some()
     }
     for prefix in ["図１及び", "1, 25 mm ", "請求", "請求項１、25 mm ", "請求項１から30ｍｍ", "図３、"] {
-        assert insertion_slot(prefix, 0).is_none()
+        assert trailing_slot(prefix, first_slot(prefix, 0)).is_none()
     }
     let doc = snapshot("【請求項１】箱。\n【請求項２】図７ // 請求項 ", .Utf16, 2)
     let draft = parse(doc)

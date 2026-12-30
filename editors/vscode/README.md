@@ -27,6 +27,10 @@ to avoid duplicate providers and warnings.
 を選ぶと、数字だけが変わり、警告が消えます。**F12** で引用先に移動できます。
 **Ctrl+Z** を１回押すと、元の文章と警告が戻ります。
 
+「請求項」と入力すると、先行する請求項の番号を補完できます。候補が表示されないときは
+**Ctrl+Space** を押してください。「特許文献１の請求項９」などの外部引用や、
+「（取り消し）」「〔削除〕」などの表示がある請求項は補完の対象から外れます。
+
 草稿の拡張子は `.jppat` です。新規ファイルやテキストファイルでは、
 **Ctrl+K**、**M** の順に押して **Japanese Patent Claims** を選びます。
 旧版の `heme-local.heme-patent` は警告の重複を避けるためアンインストールしてください。
@@ -39,13 +43,19 @@ to avoid duplicate providers and warnings.
 ```
 
 Hover over a number for the heading's line, excerpt and reference count.
-Use **Ctrl+Space** after `請求項` to complete an earlier number. Both ASCII
-and full-width digits work. Draft messages and edit titles are in Japanese.
+Type `請求項` to see earlier numbers. If needed, press **Ctrl+Space**.
+Both ASCII and full-width digits work. Draft messages and edit titles are
+in Japanese.
 
 Quick Fixes can offer up to four earlier headings for a single missing number.
 They preserve its digit width and leave the choice to you. Ambiguous headings,
-ranges, lists and deletion markers can suppress edits. Each document is
-independent. External publication detection covers only familiar forms.
+ranges, lists and deletion markers can suppress edits. Completion skips claims
+marked with labels such as `（取り消し）` or `〔削除〕`.
+
+Each open document is independent. Recognized external citations such as
+`特許文献１の請求項９又は請求項１０` stay out of local checks and suggestions,
+even across consecutive lines. Unfamiliar sources and intervening prose can
+make the scope ambiguous.
 
 The bundled Linux x64 server runs locally over standard I/O, including in
 Restricted Mode. It has no file or network access. The extension accepts no

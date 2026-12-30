@@ -1,0 +1,50 @@
+namespace jppatentls
+
+test "a numbered external character keeps the rest of the claim body in scope" {
+    for row in ["【外１】", "【外 12 】", "　【外　２】を有し、"] {
+        let text = "【請求項１】灯。\n【請求項２】請求項９に記載の装置であって、\n$row\n請求項８に記載の装置。\n【請求項３】請求項１の灯。"
+        let draft = jp(text)
+        let warnings = diagnostics(draft)
+        assert draft.claims.len() == 3 && draft.claims[1].block.end.line == 3 && draft.links.len() == 3
+        assert warnings.len() == 2 && warnings[0].range.start.line == 1 && warnings[1].range.start.line == 3
+        assert choices(text.clone()).is_empty()
+        compare_change(text, text.replace(row, "💡、\n　【外２】"), true)
+        compare_change(text, text.replace(row, "【外国語書面】"), false)
+    }
+    let sectioned = jp("【請求項１】灯。\n【外国語書面】\n請求項９に記載の装置。")
+    assert sectioned.links.is_empty()
+}
+
+test "a quantity range wrapping before its upper bound is not a citation" {
+    for physical in ["２０～\n３０℃で加熱", "20から\r\n  30 mmの厚さ", "２０～\n　３０ｍｍの幅", "２０～\n３０本の棒"] {
+        let doc = snapshot("【請求項１】灯。\n【請求項２】請求項１および$physical。", .Utf16, 1)
+        let draft = parse(doc)
+        assert draft.links.len() == 1 && draft.links[0].first.id == 1 && diagnostics(draft).is_empty()
+        let point = heme.Position { line: 1, character: heme.utf16_len("【請求項２】請求項１および") }
+        assert target(draft, point).is_none() && suggestions(doc, draft, point).is_none()
+    }
+    let before = "【請求項１】灯。\n【請求項２】請求項１および２０～\n３０℃で加熱。\n【請求項３】請求項１の灯。"
+    let after = before.replace("３０℃で加熱", "３０に記載")
+    compare_change(before, after, true)
+    let local = jp(after)
+    assert local.links.len() == 3 && local.links[1].first.id == 20 && local.links[1].last.id == 30
+}
+
+test "a single local citation can wrap before the explicit description verb" {
+    for join in ["\n　に記載の", "\r\nで規定される"] {
+        let prefix = "【請求項１】窓。\n【請求項２】💡請求項"
+        let options = choices("${prefix}９${join}装置。")
+        assert options.len() == 1 && options[0].edit.new_text == "１"
+        assert options[0].edit.range.start.character == heme.utf16_len("【請求項２】💡請求項")
+    }
+    for join in ["\n　又は", "\n　～", "\n\nに記載の", " // 注記\nに記載の", "\n　のいずれかの"] {
+        assert choices("【請求項１】窓。\n【請求項２】請求項９${join}装置。").is_empty()
+    }
+}
+
+test "a wrapped range may end against a following heading on the same line" {
+    let draft = jp("【請求項１】灯。\n【請求項２】台。\n【請求項３】窓。\n【請求項４】請求項１又は２～\n３【請求項５】蓋。")
+    assert draft.claims.len() == 5 && draft.links.len() == 2
+    assert draft.links[1].first.id == 2 && draft.links[1].last.id == 3
+    assert diagnostics(draft).is_empty()
+}

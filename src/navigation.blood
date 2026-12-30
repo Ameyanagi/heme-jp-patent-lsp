@@ -15,35 +15,33 @@ priv fn outline(mut session: Session, ctx: heme.Context) -> heme.Answer<Vec<heme
     .Value(symbols)
 }
 
-priv fn insertion_slot(prefix: str, body: u64) -> Option<Slot> {
-    trailing_slot(prefix, first_slot(prefix, body))
-}
-
-// A wrapped list may have an item on each line. Rewind only through
-// adjacent numbers and conjunctions, then replay from the introducer.
-priv fn wrapped_insertion(doc: heme.Document, claim: Claim, line: u64, prefix: str) -> Option<Slot> {
+// Only an empty insertion point needs replay. Existing digits use the
+// complete index below. Start at this heading so a wrapped publication or
+// repeated keyword cannot silently become a local completion.
+priv fn insertion_slot(doc: heme.Document, claim: Claim, point: heme.Position, prefix: str) -> Option<Slot> {
     let heading = claim.heading.range.end
-    if line <= heading.line || line > claim.block.end.line + 1 { return .None }
-    let start = spaces(prefix, 0)
-    if start < prefix.len() && digit(prefix, start).is_none() && jp_alternative(prefix, start).is_none() { return .None }
-    let from = line - 1
-    while from > heading.line {
-        let previous = doc.line(from)?
-        let at = spaces(previous, 0)
-        if digit(previous, at).is_none() && jp_alternative(previous, at).is_none() { break }
-        from -= 1
+    if point.line > claim.block.end.line + 1 { return .None }
+    let flow = CitationFlow {}
+    for i in heading.line..(point.line + 1) {
+        let current = i == point.line
+        let text: view str = if current { prefix } else { doc.line(i)? }
+        if comment_start(text) != text.len() { flow = CitationFlow {}; continue }
+        let body = spaces(text, 0)
+        if i == heading.line {
+            let close = spaces(text, doc.offset_at(heading)? - doc.line_start(i)?)
+            if !text.matches_at(close, "】") { return .None }
+            body = spaces(text, close + "】".len())
+        }
+        if body == text.len() {
+            if current { return flow.pending }
+            flow = CitationFlow {}
+            continue
+        }
+        if current && !point.at_or_before(claim.block.end) { return .None }
+        let initial = begin_line(mut flow, doc, i, text, body)
+        flow.pending = trailing_slot(text, initial)
     }
-    let pending: Option<Slot> = .None
-    for i in from..line {
-        let text = doc.line(i)?
-        if comment_start(text) != text.len() { pending = .None; continue }
-        let at = if i == heading.line { doc.offset_at(heading)? - doc.line_start(i)? } else { spaces(text, 0) }
-        let wrapped = wrapped_slot(text, at, pending)
-        let initial = if wrapped.is_some() { wrapped } else { first_slot(text, at) }
-        pending = trailing_slot(text, initial)
-    }
-    if start == prefix.len() { return pending }
-    trailing_slot(prefix, wrapped_slot(prefix, start, pending))
+    flow.pending
 }
 
 // Consult the complete citation, including text beyond the caret. This
@@ -68,6 +66,7 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
         current -= 1
     }
     let active = draft.claims[current - 1]
+    if active.marked { return .None }
     let body = if active.heading.range.end.line == point.line { doc.offset_at(active.heading.range.end)? - start_line } else { 0 }
     if cursor < body { return .None }
 
@@ -84,8 +83,8 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
         if !indexed_number(draft, range) { return .None }
     } else {
         let lead: view str = line[..start]
-        let local = point.at_or_before(active.block.end) && insertion_slot(lead, body).is_some()
-        if !local && wrapped_insertion(doc, active, point.line, lead).is_none() { return .None }
+        let slot = insertion_slot(doc, active, point, lead)?
+        if slot.external { return .None }
     }
     let wide = if cursor > start { line.byte(cursor - 1) >= 128 }
         else if start < end { line.byte(start) >= 128 }
@@ -98,7 +97,7 @@ priv fn suggestions(doc: heme.Document, draft: Draft, point: heme.Position) -> O
     for i in 0..(current - 1) {
         let claim = draft.claims[i]
         let id = claim.heading.id
-        if draft.ambiguous.contains(id) || id == active.heading.id { continue }
+        if claim.marked || draft.ambiguous.contains(id) || id == active.heading.id { continue }
         if !"$id".starts_with(narrow) { continue }
         // Leave the existing spelling untouched, even in a mixed-width
         // prefix. Continue in the width of the most recently typed digit.

@@ -42,7 +42,7 @@ priv fn jp_connector(s: str) -> bool {
 
 // Accept a narrower grammar than navigation. In particular an unfinished
 // list, a wrapped introducer or a following measurement can be ambiguous.
-priv fn explicit_reference(s: str, n: Number, final_line: bool) -> bool {
+priv fn explicit_reference(s: str, n: Number, may_end_here: bool) -> bool {
     let tail = spaces(s, n.end)
     let suffix: view str = s[tail..]
     let lead: view str = s[..trimmed_end(s[..n.start])]
@@ -53,7 +53,7 @@ priv fn explicit_reference(s: str, n: Number, final_line: bool) -> bool {
             suffix.matches_at(next, "うち") || digit(suffix, next).is_some() { return false }
     }
     suffix.starts_with("に記載") || suffix.starts_with("で規定") || suffix.starts_with("の") ||
-        (final_line && (suffix == "。" || suffix.is_empty()))
+        (may_end_here && (suffix == "。" || suffix.is_empty()))
 }
 
 priv fn repair_width(doc: heme.Document, mark: Mark, owner: Claim) -> Option<bool> {
@@ -75,20 +75,21 @@ priv fn repair_width(doc: heme.Document, mark: Mark, owner: Claim) -> Option<boo
         let prev = doc.line(line - 1)?
         if jp_connector(prev[..comment_start(prev)]) { return .None }
     }
+    // A line wrap before a clear verb preserves a single dependency.
+    // A list, comment, blank line or ambiguous の is insufficient.
+    let complete = line == last.line
+    if !complete && n.end == s.len() && comment_start(raw) == raw.len() {
+        let next = doc.line(line + 1)?
+        let at = spaces(next, 0)
+        complete = next.matches_at(at, "に記載") || next.matches_at(at, "で規定")
+    }
     let wide = s.byte(start) >= 128
-    if s[start..n.end] != digits(n.id, wide) || !explicit_reference(s, n, line == last.line) {
+    if s[start..n.end] != digits(n.id, wide) || !explicit_reference(s, n, complete) {
         return .None
     }
+    let keyword = trimmed_end(s[..start]) - "請求項".len()
+    if uncertain_source(doc, owner, line, keyword) { return .None }
     .Some(wide)
-}
-
-// Component labels such as （Ａ） are ordinary Japanese claim text.
-priv fn jp_status(s: str) -> bool {
-    if s.is_empty() { return false }
-    let at = if s.starts_with("（") || s.starts_with("(") || s.starts_with("【") ||
-        s.starts_with("［") || s.starts_with("[") { spaces(s, std.text.scalar_len(s.byte(0))) } else { 0 }
-    s.matches_at(at, "削除") || s.matches_at(at, "欠番") || s.matches_at(at, "取消") ||
-        s.matches_at(at, "補正") || s.matches_at(at, "取下")
 }
 
 // A standalone deletion marker can explain a missing heading. A label
@@ -96,7 +97,7 @@ priv fn jp_status(s: str) -> bool {
 priv fn has_status(draft: Draft) -> bool {
     if draft.amendment_marker { return true }
     for claim in draft.claims {
-        if jp_status(claim.preview) { return true }
+        if claim.marked { return true }
     }
     false
 }

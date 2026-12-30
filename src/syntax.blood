@@ -87,7 +87,7 @@ priv fn heading(s: str, start: u64) -> Option<Heading> {
 }
 
 priv fn intro_digits(s: str, at: u64) -> Option<u64> {
-    if !s.matches_at(at, "請求項") || external_before(s, at) { return .None }
+    if !s.matches_at(at, "請求項") { return .None }
     .Some(spaces(s, at + "請求項".len()))
 }
 

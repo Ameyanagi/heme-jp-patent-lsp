@@ -6,60 +6,101 @@ namespace jppatentls
 priv enum Part { First, Alternative, Endpoint }
 
 @derive(Copy)
-priv struct Slot { at: u64, part: Part, after_comma: bool = false }
+priv struct Slot {
+    at: u64
+    part: Part
+    after_comma: bool = false
+    external: bool = false
+    await_join: bool = false
+}
+
+priv fn keyword_slot(s: str, start: u64, lead: str) -> Slot {
+    Slot { at: spaces(s, start + "請求項".len()), part: .First, external: external_before(lead) }
+}
 
 priv fn first_slot(s: str, from: u64) -> Option<Slot> {
-    let at = from
-    while at < s.len() {
-        let .Ok(start) = try s.find_from("請求項", at) else { return .None }
-        if intro_digits(s, start) is .Some(digits) {
-            return .Some(Slot { at: digits, part: .First })
-        }
-        // A repeated keyword can still belong to the publication, as in
-        // 特許文献１の請求項２又は請求項３. Skip exactly its list or range,
-        // then resume at the next independent keyword on this line.
-        at = spaces(s, start + "請求項".len())
-        let part: Part = .First
-        while number(s, at) is .Some(n) {
-            let .Some(next) = continuation(s, part, n.end) else { at = n.end; break }
-            at = next.at
-            part = next.part
-        }
+    let .Ok(at) = try s.find_from("請求項", from) else { return .None }
+    .Some(keyword_slot(s, at, s[from..at]))
+}
+
+priv fn range_tail(s: str, part: Part, end: u64) -> u64 {
+    if part == .Endpoint {
+        let at = spaces(s, end)
+        if s.matches_at(at, "まで") { return at + "まで".len() }
     }
-    .None
+    end
 }
 
 priv fn continuation(s: str, part: Part, end: u64) -> Option<Slot> {
     if part != .Endpoint && after_range(s, end) is .Some(next) {
         return .Some(Slot { at: next, part: .Endpoint })
     }
-    let tail = end
-    if part == .Endpoint {
-        let at = spaces(s, end)
-        if s.matches_at(at, "まで") { tail = at + "まで".len() }
-    }
-    after_list(s, tail)
+    after_list(s, range_tail(s, part, end))
 }
 
 priv fn following_slot(s: str, slot: Slot, end: u64) -> Option<Slot> {
-    if continuation(s, slot.part, end) is .Some(next) { return .Some(next) }
+    if continuation(s, slot.part, end) is .Some(item) {
+        let next = item
+        next.external = slot.external
+        return .Some(next)
+    }
+    // An external list can wrap just before its separator. Keep the source
+    // only if the next line actually starts a continuation of that list.
+    if slot.external && spaces(s, range_tail(s, slot.part, end)) == s.len() {
+        return .Some(Slot { at: s.len(), part: slot.part, external: true, await_join: true })
+    }
     first_slot(s, end)
 }
 
-// A wrapped reference must be waiting for a number. A heading always
-// takes precedence over an unfinished citation on the previous line.
+// Deleting a printed number can strand its separator before the next
+// keyword. In an external list that next item still belongs to the source.
+priv fn unfilled_slot(s: str, slot: Slot) -> Option<Slot> {
+    if slot.external { return following_slot(s, slot, slot.at) }
+    first_slot(s, slot.at)
+}
+
 priv fn wrapped_slot(s: str, start: u64, pending: Option<Slot>) -> Option<Slot> {
     let slot = pending?
+    if slot.await_join {
+        let next = continuation(s, slot.part, start)?
+        next.external = true
+        return .Some(next)
+    }
     let from = start
     if slot.after_comma && jp_alternative(s, start) is .Some(join) {
         from = spaces(s, join)
-        if from == s.len() { return .Some(Slot { at: from, part: .Alternative }) }
+        if from == s.len() { return .Some(Slot { at: from, part: .Alternative, external: slot.external }) }
     }
     let named = intro_digits(s, from)
     let at = named ?? from
-    let n = number(s, at)?
-    if slot.part != .First && named.is_none() && !bare_continuation(s, n, slot.part) { return .None }
-    .Some(Slot { at, part: slot.part })
+    if at < s.len() && !(slot.external && named.is_some()) {
+        let n = number(s, at)?
+        if slot.part != .First && named.is_none() && !bare_continuation(s, n, slot.part) { return .None }
+    }
+    .Some(Slot { at, part: slot.part, external: slot.external })
+}
+
+// Keep a byte offset into the current snapshot, never a copied or normalized
+// line. A heading, blank line or comment starts fresh context. Both indexing
+// and completion replay this transition, including an erased reference.
+@derive(Copy)
+priv struct CitationFlow {
+    origin: Option<u64> = .None
+    pending: Option<Slot> = .None
+}
+
+priv fn begin_line(mut flow: CitationFlow, doc: heme.Document, line: u64, s: str, body: u64) -> Option<Slot> {
+    let pending = flow.pending
+    flow.pending = .None
+    if flow.origin.is_none() {
+        flow.origin = .Some(doc.line_start(line)? + body)
+        return first_slot(s, body)
+    }
+    if wrapped_slot(s, body, pending) is .Some(slot) { return .Some(slot) }
+    let .Ok(at) = try s.find_from("請求項", body) else { return .None }
+    let start = flow.origin?
+    let end = doc.line_start(line)? + at
+    .Some(keyword_slot(s, at, doc.text()[start..end]))
 }
 
 // The exact same progression drives suggestions at an incomplete number.
@@ -69,7 +110,7 @@ priv fn trailing_slot(prefix: str, initial: Option<Slot>) -> Option<Slot> {
         if slot.at == prefix.len() { return .Some(slot) }
         step = if number(prefix, slot.at) is .Some(n) {
             following_slot(prefix, slot, n.end)
-        } else { first_slot(prefix, slot.at) }
+        } else { unfilled_slot(prefix, slot) }
     }
     .None
 }

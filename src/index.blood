@@ -22,6 +22,7 @@ priv struct Claim {
     heading: Mark
     block: heme.Range
     reference_words: u64 = 0
+    marked: bool = false
     preview: str = ""
 }
 
@@ -78,11 +79,20 @@ priv fn jp_section_body(s: str) -> Option<u64> {
     .None
 }
 
+// 【外１】 represents a character in the claim body. Other metadata
+// starting with 外, such as 【外国語書面】, still ends the block.
+priv fn character_placeholder(s: str) -> bool {
+    if !s.starts_with("【外") { return false }
+    let .Some(n) = number(s, spaces(s, "【外".len())) else { return false }
+    s.matches_at(spaces(s, n.end), "】")
+}
+
 priv fn section(s: str) -> Section {
     if jp_section_body(s) is .Some(body) { return .Claims(body) }
     if s.starts_with("【書類名】") { return .Other }
     if s.starts_with("【") && !s.starts_with("【請求項") && !s.starts_with("【化") &&
-        !s.starts_with("【数") && !s.starts_with("【表") && !s.starts_with("【ステップ") { return .Boundary }
+        !s.starts_with("【数") && !s.starts_with("【表") && !s.starts_with("【ステップ") &&
+        !character_placeholder(s) { return .Boundary }
     .Body
 }
 
@@ -114,21 +124,48 @@ priv fn bounded_excerpt(body: str, limit: u64) -> str {
 
 priv struct Reader {
     active: bool = false
-    pending: Option<Slot> = .None
+    flow: CitationFlow = CitationFlow {}
     seen: Set<u64> = Set.new<u64>()
 }
 
-priv fn scan_links(mut draft: Draft, mut col: Columns, s: str, initial: Option<Slot>, owner: u64, mut reader: Reader) {
+// The lower bound of a bare measurement can be on the previous line.
+// Inspect one adjacent line before indexing ２０ in １および２０～⏎３０℃.
+// An explicit 請求項 or a comment boundary keeps its ordinary meaning.
+priv fn wrapped_quantity(doc: heme.Document, line: u64, s: str, n: Number) -> bool {
+    let .Some(after) = range_operator(s, n.end) else { return false }
+    if spaces(s, after) != s.len() { return false }
+    let .Some(raw) = doc.line(line) else { return false }
+    if raw.len() != s.len() { return false }
+    let .Some(next) = doc.line(line + 1) else { return false }
+    let at = spaces(next, 0)
+    if digit(next, at).is_none() { return false }
+    let before = trimmed_end(s[..n.start])
+    if s[..before].ends_with("請求項") { return false }
+    if before == 0 && line > 0 && doc.line(line - 1) is .Some(prev) &&
+        prev[..trimmed_end(prev)].ends_with("請求項") { return false }
+    let body: view str = next[..comment_start(next)]
+    let .Some(last) = number(body, at) else { return true }
+    // The next segment starts at the heading, so a preceding number
+    // ends this segment just as it would at the end of the physical line.
+    if body.matches_at(spaces(body, last.end), "【請求項") { return false }
+    !citation_suffix(body, last)
+}
+
+priv fn scan_links(mut draft: Draft, doc: heme.Document, mut col: Columns, s: str, initial: Option<Slot>, owner: u64, mut reader: Reader) {
     let step = initial
     while step is .Some(slot) {
         if slot.at == s.len() {
-            reader.pending = .Some(slot)
+            reader.flow.pending = .Some(slot)
             return
         }
         let .Some(n) = number(s, slot.at) else {
-            step = first_slot(s, slot.at)
+            step = unfilled_slot(s, slot)
             continue
         }
+        let next = following_slot(s, slot, n.end)
+        if slot.external { step = next; continue }
+        if slot.part == .Alternative && next is .Some(bound) && bound.part == .Endpoint &&
+            bound.at == s.len() && wrapped_quantity(doc, col.line, s, n) { return }
         if slot.part == .First { reader.seen.clear() }
         let mark = col.mark(s, n)
         if slot.part == .Endpoint {
@@ -143,17 +180,14 @@ priv fn scan_links(mut draft: Draft, mut col: Columns, s: str, initial: Option<S
             let repeated: Option<Mark> = if reader.seen.insert(mark.id) { .None } else { .Some(mark) }
             draft.links.push(Link { owner, first: mark, last: mark, repeated })
         }
-        step = following_slot(s, slot, n.end)
+        step = next
     }
 }
 
-priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut reader: Reader) {
+priv fn segment(mut draft: Draft, doc: heme.Document, mut col: Columns, s: str, start: u64, mut reader: Reader) {
     let body = start
-    let wrapped: Option<Slot> = if reader.active && col.byte == 0 {
-        wrapped_slot(s, start, reader.pending)
-    } else { .None }
-    reader.pending = .None
     if heading(s, start) is .Some(h) {
+        reader.flow = CitationFlow {}
         if draft.claims.len() >= MAX_CLAIMS {
             draft.limited = true
             return
@@ -165,7 +199,7 @@ priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut read
         record_id(mut draft, mark.id, index)
         draft.claims.push(Claim { heading: mark, block })
         reader.active = true
-        body = h.body
+        body = spaces(s, h.body)
     } else if s.matches_at(start, "【請求項") {
         // A heading being typed could be the missing target. Do not attach
         // it to the previous claim or suggest changing a reference to it.
@@ -174,11 +208,16 @@ priv fn segment(mut draft: Draft, mut col: Columns, s: str, start: u64, mut read
     }
     if !reader.active { return }
     let index = draft.claims.len() - 1
+    if body == s.len() {
+        draft.claims[index].block.end = col.advance(s, s.len())
+        return
+    }
     if draft.claims[index].preview.is_empty() { draft.claims[index].preview = excerpt(s[body..]) }
+    if jp_status(s[body..]) { draft.claims[index].marked = true }
     draft.claims[index].reference_words = reference_words(s, body, draft.claims[index].reference_words)
     let owner = draft.claims[index].heading.id
-    let initial = if wrapped.is_some() { wrapped } else { first_slot(s, body) }
-    scan_links(mut draft, mut col, s, initial, owner, mut reader)
+    let initial = begin_line(mut reader.flow, doc, col.line, s, body)
+    scan_links(mut draft, doc, mut col, s, initial, owner, mut reader)
     draft.claims[index].block.end = col.advance(s, s.len())
 }
 
@@ -198,7 +237,7 @@ priv fn scan_lines(doc: heme.Document, first: u64, after: u64, initially_enabled
         let .Some(line) = doc.line(i) else { continue }
         let s: view str = line[..comment_start(line)]
         let start = spaces(s, 0)
-        if start == s.len() { reader.pending = .None; continue }
+        if start == s.len() { reader.flow = CitationFlow {}; continue }
         match section(s[start..trimmed_end(s)]) {
             .Claims(body) => {
                 enabled = true
@@ -208,7 +247,13 @@ priv fn scan_lines(doc: heme.Document, first: u64, after: u64, initially_enabled
             },
             .Other => { enabled = false; reader.active = false; continue },
             .Boundary => {
-                if enabled && jp_status(s[start..]) { draft.amendment_marker = true }
+                if enabled && jp_status(s[start..]) {
+                    draft.amendment_marker = true
+                    if reader.active {
+                        let index = draft.claims.len() - 1
+                        draft.claims[index].marked = true
+                    }
+                }
                 reader.active = false
                 continue
             },
@@ -220,12 +265,12 @@ priv fn scan_lines(doc: heme.Document, first: u64, after: u64, initially_enabled
         while start < s.len() {
             let from = start + std.text.scalar_len(s.byte(start))
             let .Ok(next) = try s.find_from("【請求項", from) else { break }
-            segment(mut draft, mut col, s[..next], start, mut reader)
+            segment(mut draft, doc, mut col, s[..next], start, mut reader)
             if draft.limited { break }
             start = next
         }
-        if !draft.limited { segment(mut draft, mut col, s, start, mut reader) }
-        if line.len() != s.len() { reader.pending = .None }
+        if !draft.limited { segment(mut draft, doc, mut col, s, start, mut reader) }
+        if line.len() != s.len() { reader.flow = CitationFlow {} }
         if draft.limited { return Draft { limited: true } }
     }
     draft

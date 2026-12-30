@@ -1,0 +1,50 @@
+namespace jppatentls
+
+// Limit the check to a short leading label. A technical component such as
+// （信号削除部） or （Ａ）樹脂 is not a status, even if it mentions deletion.
+priv fn status_label(s: str) -> bool {
+    if s == "補正中" || s.starts_with("補正対象") || s.starts_with("補正後") || s.starts_with("補正前") ||
+        s.starts_with("旧請求項") || s == "変更前" || s == "変更後" || s.starts_with("取り消され") ||
+        s.starts_with("削除され") || s.starts_with("撤回され") { return true }
+    let end = s.len()
+    if s.ends_with("済") { end -= "済".len() }
+    else if s.ends_with("済み") || s.ends_with("予定") || s.ends_with("する") { end -= "済み".len() }
+    let word: view str = s[..end]
+    word == "補正" || word.ends_with("削除") || word.ends_with("欠番") || word.ends_with("取消") || word.ends_with("取消し") ||
+        word.ends_with("取り消し") || word.ends_with("取り消") || word.ends_with("取下") || word.ends_with("取下げ") ||
+        word.ends_with("取り消す") || word.ends_with("取り下げ") || word.ends_with("取り下げる") ||
+        word.ends_with("撤回") || word.ends_with("失効") || word.ends_with("放棄") ||
+        word.ends_with("不使用") || word.ends_with("省略")
+}
+
+priv fn jp_status(s: str) -> bool {
+    if s.is_empty() { return false }
+    let first: view str = s[..std.text.scalar_len(s.byte(0))]
+    if !"（(【［[〔＜<〈《「『｢〖｛{".contains(first) {
+        if !"削欠取補撤不省変旧失放".contains(first) { return false }
+        let end: u64 = 0
+        for _ in 0..12 {
+            if end == s.len() || is_space(s, end) || s.matches_at(end, "。") || s.matches_at(end, "、") ||
+                s.matches_at(end, "請求項") { break }
+            end += std.text.scalar_len(s.byte(end))
+        }
+        return status_label(s[..end])
+    }
+    // A formal amendment heading can be followed by a field name and
+    // value. Keep the full heading family separate from prose like 補正係数.
+    if s.starts_with("【補正") || s.starts_with("【削除") || s.starts_with("【取消") || s.starts_with("【取下") {
+        return true
+    }
+    let at = std.text.scalar_len(s.byte(0))
+    let label = ""
+    for _ in 0..24 {
+        if at == s.len() { break }
+        let scalar = std.text.decode_char(s, at)
+        let c: view str = s[at..at + scalar.len]
+        if "）)】］]〕＞>〉》」』｣〗｝}".contains(c) { break }
+        if "：:／/（(、,。".contains(c) && status_label(label) { return true }
+        if !is_space(s, at) { label.push_scalar(scalar.c) }
+        at += scalar.len
+    }
+    status_label(label)
+}

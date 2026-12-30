@@ -1,0 +1,63 @@
+namespace jppatentls
+
+test "a deleted or withdrawn claim can neither offer nor receive a correction" {
+    for label in ["（取り消し）", "（取り下げ）", "＜削除＞", "〔削除〕", "「削除」", "（本項削除）", "（請求項削除）", "（撤回）",
+        "《取消し》", "〈取下げ〉", "『本項は削除済み』", "｢削 除｣", "【削除】", "［取下］", "( 取消 )", "（不使用）", "（省略）",
+        "（旧請求項３）装置。", "（変更後）装置。", "取り消し", "撤回", "削除", "（請求項２を削除）"] {
+        let marked = "【請求項１】灯。\n【請求項２】$label\n【請求項３】請求項９に記載の灯。"
+        assert choices(marked.clone()).is_empty()
+        let source = "【請求項１】灯。\n【請求項２】$label\n　請求項９に記載の灯。"
+        assert choices(source.clone()).is_empty()
+        let doc = snapshot(source.clone(), .Utf16, 1)
+        let point = doc.position_at(source.len() - "９に記載の灯。".len()).get()?
+        assert suggestions(doc, parse(doc), point).is_none()
+    }
+}
+
+test "completion retains active choices and excludes a labelled heading on the same or next line" {
+    for label in ["（取り消し）", "\n　〔削除〕", "\n【削除】", "＜撤回＞", "取消し", "（本項削除）", "（取り下げ）"] {
+        let doc = snapshot("【請求項１】灯。\n【請求項２】$label\n【請求項３】請求項", .Utf16, 1)
+        let draft = parse(doc)
+        let options = suggestions(doc, draft, draft.claims[2].block.end)
+        assert options is .Some(list) && list.items.len() == 1 && list.items[0].label == "請求項１"
+    }
+}
+
+test "ordinary description and component labels keep their safe edits" {
+    for label in ["（Ａ）樹脂", "（信号削除部）", "（削除部）", "取消信号を検出する部品", "削除ボタンを備える装置"] {
+        assert choices("【請求項１】$label。\n【請求項２】請求項９に記載の装置。").len() == 1
+    }
+}
+
+test "edits to a leading status alter both repair and completion through incremental undo" {
+    let text = "【請求項１】灯。\n【請求項２】台。\n【請求項３】請求項９に記載の灯。\n【請求項４】請求項１の蓋。"
+    let old = snapshot(text.clone(), .Utf16, 1)
+    let draft = parse(old)
+    for label in ["（本項削除）", "〔撤回〕", "　\n「削除」", "（取り消し）"] {
+        let now = snapshot(text.replace("台。", label), .Utf16, 2)
+        assert reuse(mut draft, old, now) && equivalent(draft, parse(now))
+        let mark = findings(mut draft, now)[0].range
+        assert repair_candidates(now, draft, mark).is_empty()
+        assert suggestions(now, draft, mark.start) is .Some(list) && list.items.len() == 1 && list.items[0].label == "請求項１"
+        assert reuse(mut draft, now, old) && equivalent(draft, parse(old))
+        let prior = findings(mut draft, old)[0].range
+        assert repair_candidates(old, draft, prior).len() == 2
+        assert suggestions(old, draft, prior.start) is .Some(list) && list.items.len() == 2
+    }
+}
+
+test "short status labels may include an explanation or date while technical nouns remain eligible" {
+    for marker in ["（本項削除：旧請求項２）", "（削除済み／令和５年）", "（撤回済）", "（取り消された項）", "〔削除済（旧項）〕", "（失効）"] {
+        assert choices("【請求項１】灯。\n【請求項２】$marker\n【請求項３】請求項９の灯。").is_empty()
+    }
+    for text in ["補正係数を算出する制御器。", "（補正部）温度を調節する。", "（取消信号）入力装置。"] {
+        assert choices("【請求項１】$text\n【請求項２】請求項９の灯。").len() == 1
+    }
+}
+
+test "formal amendment headings and completed status labels continue to block changes" {
+    for label in ["【補正方法】削除", "【補正の内容】", "【削除対象項目名】", "（補正済み）", "（補正中）", "（本項を取り下げる）"] {
+        let text = "【請求項１】灯。\n【請求項２】\n$label\n【請求項３】請求項９に記載の灯。"
+        assert choices(text.clone()).is_empty()
+    }
+}

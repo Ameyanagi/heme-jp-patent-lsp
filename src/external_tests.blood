@@ -1,0 +1,172 @@
+namespace jppatentls
+
+priv const PUBLICATION_DRAFT: str = "【請求項１】受け皿。\n【請求項２】案内レール。\n【請求項３】"
+
+test "publication markers, era numbers, office codes and source phrases never resolve to the draft" {
+    for source in ["特開平１０－１２３４５６号公報の", "特開昭６０－１２３４５６号公報の", "特表平１０－５００００１号公報の",
+        "特公平７－１２３４５号公報の", "特願平１０－１２３４５６号の", "実開平５－１２３４５号公報の", "特開令５－１２３４５６の",
+        "特開２０２０‐１２３４５６の", "特開２０２０−１２３４５６号の", "再表２０１８／１２３４５６号の",
+        "米国特許出願公開第２０２０／０１２３４５６号の", "米国特許第１２３４５６７号明細書の", "国際公開ＷＯ２０２０／１２３４５６号の",
+        "ＷＯ２０２０／１２３４５６の", "WO 2020/123456 A1 の", "EP1234567の", "ｅｐ 1234567 B2の", "ＪＰ２０２３－１２３４５６の",
+        "特許１２３４５６７号の", "特許第１２３４５６７号（Ｂ２）の", "特許第１２３４５６７号の特許請求の範囲の",
+        "特許第１２３４５６７号における", "特許文献１記載の", "特許文献１に記載された", "特許文献１及び２の",
+        "引用文献１の", "引用発明１の", "同公報の", "親出願の", "優先権主張の基礎出願の"] {
+        let draft = jp("$PUBLICATION_DRAFT💡$source請求項１から請求項９までに記載の装置。")
+        assert draft.claims.len() == 3 && draft.links.is_empty() && diagnostics(draft).is_empty()
+        assert choices("$PUBLICATION_DRAFT$source請求項９に記載の装置。").is_empty()
+    }
+}
+
+test "wrapped publication groups have no diagnostic, navigation, completion or edit even with erased digits" {
+    for lead in ["特許文献１の\n請求項", "特許第１２３４５６７号\nの請求項", "特許文\r\n　献１\r　の請求項",
+        "特開平１０－\n１２３４５６号\n　公報に記載の\n請求項", "特許文献１の請求項\n　",
+        "特許文献１の請求項９又は\n請求項", "特許文献１の請求項９、\n　", "特許文献１の請求項９～\n請求項",
+        "特許文献１の請求項９、\n又は\n　請求項", "特許文献１の請求項９\n又は請求項", "特許文献１の請求項９\n～請求項"] {
+        for digits in ["", "１", "９"] {
+            let prefix = "$PUBLICATION_DRAFT🌧️$lead"
+            let doc = snapshot("$prefix${digits}に記載の装置。", .Utf16, 1)
+            let draft = parse(doc)
+            let point = doc.position_at(prefix.len()).get()?
+            assert draft.claims.len() == 3 && draft.links.is_empty()
+            assert findings(mut draft, doc).is_empty() && target(draft, point).is_none()
+            assert suggestions(doc, draft, point).is_none()
+            assert locations(draft, doc, 1, false, true).is_empty()
+            assert repair_candidates(doc, draft, heme.Range { start: point, end: point }).is_empty()
+        }
+    }
+}
+
+test "context ends at a heading, sentence, comment, blank line or independent reference" {
+    for lead in ["特許文献１。", "特許文献１。\n　", "特許文献１の\n\n", "注記 // 特許文献１の\n", "特許文献１の\n# 注記\n",
+        "図１の", "部品９に記載の", "番号２、", "符号を有する、\n　", "制御信号の", "STEP123の", "ＳＴＥＰ１２３の", "POWERを有する、"] {
+        let text = "$PUBLICATION_DRAFT$lead請求項９に記載の灯。"
+        let draft = jp(text)
+        assert draft.links.len() == 1 && diagnostics(draft).len() == 1
+        assert choices(text.clone()).len() == 2
+    }
+    let text = "【請求項１】灯。【請求項２】特許文献１の【請求項３】請求項９に記載の灯。"
+    assert jp(text).links.len() == 1 && choices(text.clone()).len() == 2
+    let doc = snapshot("$PUBLICATION_DRAFT特許文献１の\n請求項９に記載の部品と、\n　請求項１の灯。", .Utf16, 1)
+    let draft = parse(doc)
+    assert draft.links.len() == 1 && draft.links[0].first.id == 1 && diagnostics(draft).is_empty()
+    let mark = draft.links[0].first
+    assert target(draft, mark.range.end) == .Some(mark)
+    assert suggestions(doc, draft, mark.range.start) is .Some(list) && list.items.len() == 2
+}
+
+test "an unfamiliar source in the same sentence withholds a rewrite independently of navigation" {
+    for lead in ["無名第４２号の", "整理番号１２３号\n　の", "外国出願Ａに関する", "公開資料の", "某明細書\nにおける", "特許Ａの"] {
+        assert choices("$PUBLICATION_DRAFT$lead請求項９に記載の灯。").is_empty()
+    }
+}
+
+test "line breaks, digit widths and list connectors preserve external scope only within their group" (seed: u64, mut t: std.Tape) {
+    let sources = ["特許文献１", "特開平１０－１２３４５６号公報", "ＷＯ２０２０／１２３４５６", "特許１２３４５６７号（Ｂ２）", "親出願"]
+    let joins = ["、", "又は", "及び／又は", "乃至", "〜", "から", "・", "，又は"]
+    let wraps = ["", " ", "\n", "\r\n　", "\r\t"]
+    let encoding: heme.Encoding = match t.pick(3) { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let lead = "$PUBLICATION_DRAFT💧${sources[t.pick(sources.len())]}${wraps[t.pick(wraps.len())]}の${wraps[t.pick(wraps.len())]}請求項"
+    let phrase = "$lead${wraps[t.pick(wraps.len())]}${digits(1, t.pick(2) == 0)}${wraps[t.pick(wraps.len())]}${joins[t.pick(joins.len())]}"
+    phrase.push(wraps[t.pick(wraps.len())])
+    if t.pick(2) == 0 { phrase.push("請求項") }
+    let tail = "に記載の部品と、\n　請求項２の灯。 // $seed"
+    let before = snapshot("$phrase$tail", encoding, 1)
+    let point = before.position_at(phrase.len()).get()?
+    let draft = parse(before)
+    assert suggestions(before, draft, point).is_none()
+    let after = snapshot("$phrase${digits(9, t.pick(2) == 0)}$tail", encoding, 2)
+    assert reuse(mut draft, before, after) && equivalent(draft, parse(after))
+    assert draft.links.len() == 1 && draft.links[0].first.id == 2 && diagnostics(draft).is_empty()
+    assert suggestions(after, draft, point).is_none()
+    assert reuse(mut draft, after, before) && equivalent(draft, parse(before))
+}
+
+test "parenthesized numbers, pamphlets, era names and Unicode separators are publication leads" {
+    for source in ["特開平１０－１２３４５６号公報の", "特公昭６０－１２３４５号の", "特公昭和６０－１２３４５号の",
+        "特表平成１０－１２３４５６の", "特願令和５－１２３４５６の", "特許文献１（特開２０２４－１２３４５６号公報）の",
+        "特許文献1(特開2024-123456)の", "特許第１２３４５６７号明細書の", "国際公開第２０２４／１２３４５６号パンフレットの",
+        "特開２０２４−１２３４５６号の", "特開2024–123456号の"] {
+        for id in ["1", "９"] {
+            let text = "$PUBLICATION_DRAFT$source請求項${id}に記載の装置。"
+            let draft = jp(text)
+            assert draft.links.is_empty() && diagnostics(draft).is_empty() && choices(text.clone()).is_empty()
+        }
+    }
+}
+
+test "introductions and lists refuse external links on both sides of a wrap then resume local navigation" {
+    for lead in ["特許文献１の\n請求項", "特許第１２３４５６７号の\n請求項", "特開２０２４－１２３４５６号公報に記載の\n請求項",
+        "特許文献１の請求項９、\n又は請求項", "特許文献１の請求項９又は\n請求項", "特許文献１の請求項９～\n請求項",
+        "特許文献１の請求項９及び／又は\n請求項"] {
+        let prefix = "$PUBLICATION_DRAFT$lead"
+        for id in ["", "１", "１０"] {
+            let doc = snapshot("$prefix${id}に記載の装置と、請求項２の蓋。", .Utf16, 1)
+            let draft = parse(doc)
+            let point = doc.position_at(prefix.len()).get()?
+            assert target(draft, point).is_none() && suggestions(doc, draft, point).is_none()
+            assert draft.links.len() == 1 && draft.links[0].first.id == 2 && diagnostics(draft).is_empty()
+            assert locations(draft, doc, 2, false, true).len() == 1
+        }
+    }
+}
+
+test "previous and next line edits change external scope without affecting a shifted suffix" {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let text = "$PUBLICATION_DRAFT💡\r\n　請求項９に記載の装置。\n【請求項４】請求項２の部品。"
+        let doc = snapshot(text.clone(), encoding, 1)
+        let draft = parse(doc)
+        let mark = findings(mut draft, doc)[0].range
+        assert repair_candidates(doc, draft, mark).len() == 2
+        for lead in ["特許文献１の", "特許文献１（特開２０２４－１２３４５６号公報）の", "特開平１０－\n１２３４５６号公報の",
+            "特許文献１の請求項１、\n　又は", "国際公開第２０２４／１２３４５６号パンフレットの請求項１～"] {
+            let inserted = text.replace("💡", "💡$lead")
+            let changed = snapshot(inserted.clone(), encoding, 2)
+            assert reuse(mut draft, doc, changed) && equivalent(draft, parse(changed))
+            assert draft.links.len() == 1 && draft.links[0].owner == 4 && draft.links[0].first.id == 2
+            assert findings(mut draft, changed).is_empty() && repair_candidates(changed, draft, mark).is_empty()
+            let erased = snapshot(inserted.replace("請求項９", "請求項"), encoding, 3)
+            assert reuse(mut draft, changed, erased) && equivalent(draft, parse(erased))
+            let .Ok(at) = try erased.text().find("に記載の装置") else { assert false; continue }
+            let point = erased.position_at(at).get()?
+            assert suggestions(erased, draft, point).is_none()
+            assert reuse(mut draft, erased, changed) && equivalent(draft, parse(changed))
+            assert reuse(mut draft, changed, doc) && equivalent(draft, parse(doc))
+            assert findings(mut draft, doc)[0].range == mark && repair_candidates(doc, draft, mark).len() == 2
+        }
+    }
+}
+
+test "an independent component clause ends the publication introduction" {
+    for lead in ["特許文献１の部品と、", "特許文献１の\n　外装と、", "特開平１０－１２３４５６号公報に記載の筐体を備え、\n　"] {
+        let draft = jp("$PUBLICATION_DRAFT$lead請求項１に記載の灯。")
+        assert draft.links.len() == 1 && draft.links[0].first.id == 1 && diagnostics(draft).is_empty()
+    }
+}
+
+test "deleting an external list item does not turn the next explicit number into a local link" {
+    for lead in ["特許文献１の請求項又は", "特許文献１の請求項、\n又は", "特許文献１の請求項～", "特許文献１の請求項９又は\n請求項又は"] {
+        let text = "$PUBLICATION_DRAFT$lead請求項１に記載の灯。"
+        assert jp(text).links.is_empty()
+    }
+}
+
+test "a range ending with まで stays external if the following line starts a conjunction" {
+    for lead in ["特許文献１の請求項８から９まで\n又は", "特許文献１の請求項８から\n請求項９まで\r\n　、又は",
+        "特許文献１の請求項８から９\nまで、又は"] {
+        let prefix = "$PUBLICATION_DRAFT$lead請求項"
+        let doc = snapshot("${prefix}１に記載の灯。", .Utf16, 1)
+        assert parse(doc).links.is_empty()
+        let erased = snapshot(prefix.clone(), .Utf16, 2)
+        let point = erased.position_at(prefix.len()).get()?
+        assert suggestions(erased, parse(erased), point).is_none()
+    }
+}
+
+test "office codes take separators and unusual unnumbered sources never offer a repair" {
+    for source in ["WO-2020/123456", "ＥＰ－１２３４５６７", "WO No. 2020/123456", "EP 1 234 567 B1"] {
+        assert jp("$PUBLICATION_DRAFT${source}の請求項１の灯。").links.is_empty()
+    }
+    for source in ["ＷＯ（Ａ）", "EP 文書", "ＷＯ\n　公開書面", "特許Ａ号"] {
+        assert choices("$PUBLICATION_DRAFT${source}の請求項９の灯。").is_empty()
+    }
+}

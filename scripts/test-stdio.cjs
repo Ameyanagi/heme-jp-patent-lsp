@@ -42,6 +42,87 @@ function tokenRange(text, token) {
   return { start, end: { ...start, character: start.character + token.length } }
 }
 
+// Change only the publication marker on the preceding line. A cached
+// diagnostic or an old code-action context must never authorize an edit.
+async function exerciseCitationScope({ send, request, diagnostics }) {
+  const uri = 'untitled:scope.jppat'
+  const textDocument = { uri }
+  const query = (method, params) => request('textDocument/' + method, { textDocument, ...params })
+  const context = { diagnostics: [], only: ['quickfix'] }
+  const head = '【請求項１】受け皿。\r\n【請求項２】台。\r\n【請求項３】💧'
+  const wrap = '\r\n　請求項'
+  const tail = 'に記載の装置。\r\n【請求項４】請求項２の灯。'
+  const text = head + wrap + '９' + tail
+  const range = tokenRange(text, '９')
+  const sourcePoint = tokenRange(text, '💧').end
+  const marker = '特許文献１（特開平１０－１２３４５６号公報）の'
+  let version = 1
+  const change = async (range, text) => {
+    send('textDocument/didChange', {
+      textDocument: { uri, version: ++version }, contentChanges: [range ? { range, text } : { text }]
+    })
+    return diagnostics(uri, version)
+  }
+  async function external(position) {
+    for (const method of ['hover', 'definition', 'completion', 'references']) {
+      assert.equal(await query(method, {
+        position, context: method === 'references' ? { includeDeclaration: true } : undefined
+      }), null, method)
+    }
+    assert.deepEqual(await query('codeAction', { range: { start: position, end: position }, context }), [])
+  }
+
+  send('textDocument/didOpen', { textDocument: { uri, languageId: language, version, text } })
+  const warnings = await diagnostics(uri, version)
+  assert.equal(warnings.length, 1)
+  assert.deepEqual(warnings[0].range, range)
+  assert.equal((await query('codeAction', { range, context })).length, 2)
+  assert.deepEqual(await change({ start: sourcePoint, end: sourcePoint }, marker), [])
+  await external(range.start)
+  assert.deepEqual(await query('codeAction', { range, context: { ...context, diagnostics: warnings } }), [])
+  assert.deepEqual(await change(range, ''), [])
+  await external(range.start)
+  assert.deepEqual(await change({ start: range.start, end: range.start }, '１'), [])
+  await external(range.start)
+  const symbols = await query('documentSymbol')
+  const refs = (index) => query('references', { position: symbols[index].selectionRange.start, context: { includeDeclaration: false } })
+  assert.deepEqual(await refs(0), [])
+  const local = await refs(1)
+  assert.equal(local.length, 1)
+  assert.equal(local[0].range.start.line, 4)
+  assert.deepEqual(await change(range, '９'), [])
+  assert.deepEqual(await change(tokenRange(head + marker, marker), ''), warnings)
+  const choices = await query('codeAction', { range, context })
+  assert.equal(choices.length, 2)
+  assert.ok(choices.every(choice => !choice.isPreferred))
+  assert.deepEqual(choices[1].edit.documentChanges, [{ textDocument: { uri, version }, edits: [{ range, newText: '２' }] }])
+
+  for (const intro of [
+    '特許文献１の\n請求項', '特許第１２３４５６７号\nの請求項', '特開２０２４－１２３４５６号公報に記載の\n請求項',
+    '特公昭６０－１２３４５号の請求項', '特許文献1(特開2024-123456)の請求項', '国際公開第２０２４／１２３４５６号パンフレットの請求項',
+    '特許文献１の請求項９、\n又は請求項', '特許文献１の請求項９～\n請求項', '特許文献１の請求項９及び／又は\n請求項'
+  ]) {
+    const prefix = head + intro
+    const position = tokenRange(prefix + tail, 'に記載の装置。').start
+    for (const number of ['１０', '１', '']) {
+      assert.deepEqual(await change(null, prefix + number + tail), [], intro)
+      await external(position)
+    }
+  }
+
+  for (const label of ['（取り消し）', '〔削除〕', '（本項削除）', '\n【削除】']) {
+    const marked = text.replace('台。', label)
+    const [warning] = await change(null, marked)
+    assert.equal(warning.code, 'missing-claim')
+    assert.deepEqual(await query('codeAction', { range: warning.range, context }), [])
+    const list = await query('completion', { position: warning.range.start })
+    assert.deepEqual(list.items.map(item => item.label), ['請求項１'])
+  }
+  const [blocked] = await change(null, text.replace('💧', '（取り下げ）💧'))
+  assert.deepEqual(await query('codeAction', { range: blocked.range, context }), [])
+  assert.equal(await query('completion', { position: blocked.range.start }), null)
+}
+
 test('Japanese drafts over stdio, including isolation, edits and undo', { timeout: 15000 }, async t => {
   const child = spawn(binary, [], { cwd: path.dirname(binary) })
   t.after(() => { if (child.exitCode === null) child.kill() })
@@ -158,6 +239,7 @@ test('Japanese drafts over stdio, including isolation, edits and undo', { timeou
     assert.equal(refreshed[1].edit.documentChanges[0].textDocument.version, 9)
   }
 
+  await exerciseCitationScope({ send, request, diagnostics })
   assert.equal(await request('shutdown', null), null)
   send('exit')
   child.stdin.end()
