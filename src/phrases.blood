@@ -1,0 +1,169 @@
+namespace jppatentls
+
+// Only labels that introduce prose belong in this list. Title, drawing,
+// bibliography and claim labels end the search even inside a 明細書.
+priv fn prose_sections() -> Vec<str> from {} {
+    ["【発明の詳細な説明】", "【発明が解決しようとする課題】", "【発明を実施するための形態】",
+        "【発明の概要】", "【発明の効果】", "【技術分野】", "【背景技術】", "【課題を解決するための手段】",
+        "【実施例】", "【実施形態】", "【比較例】", "【評価方法】", "【産業上の利用可能性】"]
+}
+
+// A numbered paragraph inherits the nearest section. It cannot turn a
+// claim or an unrelated document into a specification by itself.
+priv fn prose_scope(s: str) -> Option<bool> {
+    if s.contains("【請求項") || s.contains("【特許請求の範囲】") || s.starts_with("特許請求の範囲") { return .Some(false) }
+    if !s.starts_with("【") { return .None }
+    // A second label, such as 【０００１】【メモ】, makes the scope uncertain.
+    if s["【".len()..].contains("【") { return .Some(false) }
+    if s.starts_with("【書類名】") {
+        let title: view str = s[spaces(s, "【書類名】".len())..]
+        return .Some(title[..trimmed_end(title)] == "明細書")
+    }
+    if s.starts_with("【明細書】") { return .Some(true) }
+    let at = "【".len()
+    if digit(s, at).is_some() {
+        for _ in 0..4 {
+            if digit(s, at).is_none() { return .Some(false) }
+            at += std.text.scalar_len(s.byte(at))
+        }
+        if s.matches_at(at, "】") { return .None }
+        return .Some(false)
+    }
+    for title in prose_sections() {
+        if s.starts_with(title) { return .Some(true) }
+    }
+    for stem in ["【実施例", "【比較例", "【実施形態"] {
+        if s.starts_with(stem) && number(s, spaces(s, stem.len())) is .Some(n) &&
+            s.matches_at(spaces(s, n.end), "】") { return .Some(true) }
+    }
+    .Some(false)
+}
+
+// Run the bounded backward search only after finding a phrase prefix.
+// Prefer silence when there is no nearby, unambiguous section marker.
+priv fn in_specification(doc: heme.Document, line: u64, current: str) -> bool {
+    if prose_scope(current) is .Some(active) { return active }
+    let i = line
+    let bytes: u64 = 0
+    while i > 0 && line - i < 512 {
+        i -= 1
+        let .Some(raw) = doc.line(i) else { return false }
+        bytes += raw.len()
+        if bytes > 131072 { break }
+        let content: view str = raw[..comment_start(raw)]
+        if prose_scope(content[spaces(content, 0)..]) is .Some(active) { return active }
+    }
+    false
+}
+
+priv const EXAMPLE_QUALIFIER: str = "本発明は、以下の実施例に限定されるものではない。"
+
+priv fn prose_label(lead: str, prefix: str) -> Option<str> from {} {
+    // An interior space alone is not a clause break, e.g. １０ μm 以下.
+    let before: view str = lead[..trimmed_end(lead)]
+    let boundary = before.is_empty() || before.ends_with("】") || before.ends_with("。") ||
+        before.ends_with("、") || before.ends_with("，") || before.ends_with("．")
+    if prefix.starts_with("が挙") && "が挙げられる。".starts_with(prefix) {
+        let last = if lead.is_empty() { 0 } else { lead.floor_char_boundary(lead.len() - 1) }
+        if boundary || lead.ends_with("）") || std.text.is_alphanumeric(std.text.decode_char(lead, last).c) {
+            return .Some("が挙げられる。")
+        }
+    }
+    // 用いることが好ましい。 and 好ましくは、... have different endings.
+    if lead.ends_with("が") {
+        for label in ["好ましい。", "より好ましい。", "さらに好ましい。"] {
+            if label.starts_with(prefix) { return .Some(label.clone()) }
+        }
+    }
+    let topic = lead.ends_with("は") && (prefix.starts_with("好ま") || prefix.starts_with("より") ||
+        prefix.starts_with("さら") || prefix.starts_with("例え"))
+    if !boundary && !topic { return .None }
+    if prefix.starts_with("本発明は、以下") && EXAMPLE_QUALIFIER.starts_with(prefix) {
+        return .Some(EXAMPLE_QUALIFIER.clone())
+    }
+    for label in ["好ましくは、", "より好ましくは、", "さらに好ましくは、", "例えば、",
+        "本発明の一実施形態に係る", "以下、図面を参照して", "本実施形態において、",
+        "具体的には、", "一例として、", "必要に応じて、"] {
+        if label.starts_with(prefix) { return .Some(label.clone()) }
+    }
+    .None
+}
+
+// Prefer the longest committed Japanese prefix. In 本発明は、以下 this
+// prevents 以下 alone from offering a reference to drawings instead.
+priv fn prose_prefix(s: str) -> Option<(u64, str)> from {} {
+    let window = s.len() - std.num.min(s.len(), EXAMPLE_QUALIFIER.len())
+    let start = spaces(s, s.floor_char_boundary(window))
+    while start + "好ま".len() <= s.len() {
+        let lead: view str = s[..start]
+        let prefix: view str = s[start..]
+        if prose_label(lead, prefix) is .Some(label) { return .Some((start, label.clone())) }
+        start = spaces(s, start + std.text.scalar_len(s.byte(start)))
+    }
+    .None
+}
+
+// A single edit always ends at the caret. Reuse a typed delimiter and
+// match the unpunctuated style of 好ましくは１２μｍ before existing digits.
+// An unknown right-hand word may be a half-edited suffix, so leave it alone.
+priv fn phrase_item(label: str, prefix: str, right: str, range: heme.Range, rank: u64) -> Option<heme.CompletionItem> from {} {
+    if !label.starts_with(prefix) { return .None }
+    let heading = label.starts_with("【")
+    let end = label.len()
+    let display = end
+    if spaces(right, 0) < right.len() {
+        let comma = right.starts_with("、") || right.starts_with("，") || right.starts_with("､") || right.starts_with(",")
+        let stop = right.starts_with("。") || right.starts_with("．") || right.starts_with("｡") || right.starts_with(".")
+        if (heading && right.starts_with("】")) || (label.ends_with("、") && comma) || (label.ends_with("。") && stop) {
+            end = label.floor_char_boundary(end - 1)
+        } else if label.ends_with("好ましくは、") && digit(right, 0).is_some() {
+            end -= "、".len()
+            display = end
+        } else { return .None }
+    }
+    if end <= prefix.len() { return .None }
+    let title: view str = label[..display]
+    let replacement: view str = label[..end]
+    .Some(heme.CompletionItem {
+        label: title.to_owned()
+        kind: if heading { .Keyword } else { .Text }
+        detail: .Some(if heading { "明細書の見出し" } else { "明細書の表現" })
+        sort_text: .Some("$rank")
+        text_edit: .Some(heme.TextEdit { range, new_text: replacement.to_owned() })
+    })
+}
+
+priv fn phrase_completion(doc: heme.Document, pos: heme.Position, trigger: heme.CompletionTrigger)
+    -> Option<heme.CompletionList> from {} {
+    if doc.language_id() != JP_LANGUAGE || conflicting_suffix(doc.uri()) { return .None }
+    let line = doc.line(pos.line)?
+    let left = doc.line_prefix(pos)?
+    if trigger is .Character(ch) && (ch.char_count() != 1 || !left.ends_with(ch)) { return .None }
+    let comment = comment_start(line)
+    let start = spaces(left, 0)
+    if left.len() > comment || left.len() - start < "好ま".len() { return .None }
+    let s: view str = left[start..]
+    let right: view str = line[left.len()..comment]
+    let items: Vec<heme.CompletionItem> = []
+    if s.starts_with("【") && !s.contains("】") {
+        let range = doc.line_range(pos.line, start, left.len())?
+        if range.end != pos { return .None }
+        let labels = prose_sections()
+        for title in ["【発明の名称】", "【図面の簡単な説明】", "【符号の説明】", "【先行技術文献】"] {
+            labels.push(title.clone())
+        }
+        for title in labels {
+            if phrase_item(title, s, right, range, items.len()) is .Some(item) { items.push(item) }
+            if items.len() == 4 { break }
+        }
+    } else {
+        if s.starts_with("※") || s.starts_with("メモ") || s.starts_with("注記") || s.starts_with("備考") { return .None }
+        let (offset, label) = prose_prefix(s)?
+        if !in_specification(doc, pos.line, s) { return .None }
+        let range = doc.line_range(pos.line, start + offset, left.len())?
+        if range.end != pos { return .None }
+        items.push(phrase_item(label, s[offset..], right, range, 0)?)
+    }
+    if items.is_empty() { return .None }
+    .Some(heme.CompletionList { items, is_incomplete: true })
+}

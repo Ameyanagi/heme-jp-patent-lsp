@@ -1,0 +1,180 @@
+namespace jppatentls
+
+priv fn phrase_at(left: str, right: str, trigger: heme.CompletionTrigger) -> Option<heme.CompletionList> from {} {
+    let doc = snapshot("$left$right", .Utf16, 1)
+    phrase_completion(doc, doc.position_at(left.len())?, trigger)
+}
+
+// Apply the first choice as the client would. Check both endpoints against
+// the original draft, including preceding line breaks and astral text.
+priv fn check_phrase(lead: str, prefix: str, suffix: str, label: str, inserted: str) {
+    for encoding in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let doc = snapshot("$lead$prefix$suffix", encoding, 1)
+        let .Some(pos) = doc.position_at(lead.len() + prefix.len()) else { assert false; return }
+        let .Some(list) = phrase_completion(doc, pos, .Invoked) else { assert false; return }
+        assert list.is_incomplete && list.items.len() > 0 && list.items.len() <= 4
+        let item = list.items[0]
+        assert item.label == label && item.insert_text.is_none() && item.detail.is_some()
+        assert item.kind == if label.starts_with("【") { .Keyword } else { .Text }
+        let .Some(edit) = item.text_edit else { assert false; return }
+        assert edit.range.end == pos && edit.range.start.line == pos.line
+        assert edit.new_text == inserted && edit.new_text.starts_with(prefix)
+        let start = doc.offset_at(edit.range.start) ?? doc.text().len()
+        let end = doc.offset_at(edit.range.end) ?? 0
+        assert start == lead.len() && end == lead.len() + prefix.len()
+        let updated = "${doc.text()[..start]}${edit.new_text}${doc.text()[end..]}"
+        assert updated == "$lead$inserted$suffix"
+    }
+}
+
+test "phrase completion distinguishes nested adverbs and preserves existing measured ranges" {
+    let intro = "【書類名】明細書\r\n【発明を実施するための形態】\r\n【００１０】\r\n　膜厚は１０μｍ以上３０μｍ未満である。"
+    let middle = "$intro好ましくは１２μｍ以上２５μｍ以下、"
+    let last = "$middleより好ましくは１５μｍ以上２２μｍ以下、"
+    check_phrase(intro, "好ま", "１２μｍ以上２５μｍ以下、", "好ましくは", "好ましくは")
+    check_phrase(middle, "より好", "１５μｍ以上２２μｍ以下、", "より好ましくは", "より好ましくは")
+    for prefix in ["さら", "さらに好", "さらに好ましく"] {
+        for suffix in ["１７μｍ以上２０μｍ以下である。", "17μm以上20μm以下である。"] {
+            check_phrase(last, prefix, suffix, "さらに好ましくは", "さらに好ましくは")
+        }
+    }
+    check_phrase(last, "さらに好", "", "さらに好ましくは、", "さらに好ましくは、")
+    let triggered = phrase_at("$lastさらに好", "１７μｍ以上２０μｍ以下である。", .Character("好"))
+    assert triggered is .Some(list) && list.items.len() == 1 && list.items[0].label == "さらに好ましくは"
+}
+
+test "phrase completion offers committed Japanese prose only at meaningful boundaries" {
+    let lead = "【発明の詳細な説明】\r\n【0001】　🌧️💧を集める。"
+    check_phrase(lead, "好ま", "", "好ましくは、", "好ましくは、")
+    check_phrase("$lead膜厚は", "好ま", "１２μｍ", "好ましくは", "好ましくは")
+    check_phrase(lead, "より好ま", "", "より好ましくは、", "より好ましくは、")
+    check_phrase(lead, "さら", "", "さらに好ましくは、", "さらに好ましくは、")
+    check_phrase(lead, "例え", "", "例えば、", "例えば、")
+    check_phrase(lead, "例えば", "", "例えば、", "例えば、")
+    check_phrase(lead, "具体", "", "具体的には、", "具体的には、")
+    check_phrase(lead, "本実施", "", "本実施形態において、", "本実施形態において、")
+    check_phrase(lead, "本発明の一", "", "本発明の一実施形態に係る", "本発明の一実施形態に係る")
+    check_phrase(lead, "以下", "", "以下、図面を参照して", "以下、図面を参照して")
+    check_phrase(lead, "以下、図", "", "以下、図面を参照して", "以下、図面を参照して")
+    check_phrase(lead, "が挙", "", "が挙げられる。", "が挙げられる。")
+    check_phrase("$lead金属としては、銅、アルミニウム及びチタン", "が挙", "", "が挙げられる。", "が挙げられる。")
+    check_phrase("$lead銅を用いることが", "より好ま", "", "より好ましい。", "より好ましい。")
+    let example = "本発明は、以下の実施例に限定されるものではない。"
+    check_phrase(lead, "本発明は、以下", "", example, example)
+    let early = phrase_at("$lead本発明", "", .Invoked)
+    assert early is .Some(list) && list.items.len() == 1 && list.items[0].label == "本発明の一実施形態に係る"
+}
+
+test "phrase completion retains right delimiters and refuses existing or conflicting text" {
+    let lead = "【実施例１】\n　"
+    for suffix in ["、銅を用いる。", "，銅を用いる。", ",", "、 // 注記", "､次の文"] {
+        check_phrase(lead, "例え", suffix, "例えば、", "例えば")
+        check_phrase(lead, "好ま", suffix, "好ましくは、", "好ましくは")
+    }
+    check_phrase(lead, "例え", "　 // 注記", "例えば、", "例えば、")
+    for suffix in ["。", "．次の例。", "｡", "."] {
+        check_phrase("$leadチタン", "が挙", suffix, "が挙げられる。", "が挙げられる")
+    }
+    for suffix in ["しくは、", "しくは", "し", "しい。", "しくない。", "。", "×", "　しくは、", "】"] {
+        assert phrase_at("$lead好ま", suffix, .Invoked).is_none()
+    }
+    assert phrase_at("$leadチタンが挙", "げられる。", .Invoked).is_none()
+    assert phrase_at("$lead以下", "、図面を参照して", .Invoked).is_none()
+    assert phrase_at("$leadさらに好ましくは", "１７μｍ", .Invoked).is_none()
+    assert phrase_at("$lead例えば", "、銅", .Invoked).is_none()
+    assert phrase_at("$leadより好ましくは、", "", .Invoked).is_none()
+}
+
+test "phrase completion recognizes specification and paragraph markers but stops at other sections" {
+    for heading in ["【書類名】　明細書", "【明細書】", "【技術分野】", "【背景技術】", "【発明の概要】",
+        "【発明が解決しようとする課題】", "【課題を解決するための手段】", "【発明の効果】", "【実施例】",
+        "【実施例１】", "【比較例２】", "【産業上の利用可能性】"] {
+        let left = "【請求項１】灯。\n　$heading\n# 試験\n【０００１】\n\n　好ま"
+        assert phrase_at(left, "", .Invoked).is_some()
+    }
+    check_phrase("【実施例】", "好ま", "", "好ましくは、", "好ましくは、")
+    check_phrase("【書類名】明細書\n【０００４】", "好ま", "", "好ましくは、", "好ましくは、")
+    for heading in ["【特許請求の範囲】", "特許請求の範囲", "【書類名】　特許請求の範囲", "【請求項１】",
+        "【請求項", "窓。【請求項２】", "【発明の名称】", "【符号の説明】", "【メモ】", "【書類名】図面",
+        "【書類名】要約書", "【要約】", "【特許文献１】", "【不明】"] {
+        for join in ["", "\n　", "\n【０００３】\n"] {
+            assert phrase_at("【発明の概要】\n$heading${join}好ま", "", .Invoked).is_none()
+        }
+    }
+    for left in ["好ま", "明細書についてのメモ\n好ま", "【０００１】好ま", "【請求項１】灯。\n　好ま",
+        "【請求項１】灯。【請求項２】膜厚は、好ま", "【実施例】灯。【請求項２】部材は、好ま", "【実施例】\n【０００１】【メモ】好ま"] {
+        assert phrase_at(left, "", .Invoked).is_none()
+    }
+}
+
+test "phrase completion keeps short IME input, comments, notes and unrelated words quiet" {
+    for text in ["", "　", "好", "予", "さ", "が", "こ", "【", "本", "好m", "kono", "よr", "この", "さらば",
+        "再好ま", "TODO 好ま", "液さら", "a好ま", "使用例え", "設計図以下", "１０μｍ以下", "１０μｍ 以下", "１０ μm　以下", "請求項", "請求項１に記載の",
+        "// 好ま", "文。　//　好ま", "　# 例え", "　# 【実", "※　好ま", "メモ：　好ま", "注記：　さら", "【メモ】例え", "【０００１】※　例え"] {
+        assert phrase_at("【実施例１】\n$text", "", .Invoked).is_none()
+    }
+    let left = "【技術分野】\n　好ま"
+    assert phrase_at(left, "", .Character("ま")).is_some()
+    assert phrase_at(left, "", .Incomplete).is_some()
+    assert phrase_at(left, "", .Character("項")).is_none()
+    assert phrase_at(left, "", .Character("好ま")).is_none()
+    assert phrase_at(left, "", .Character("")).is_none()
+}
+
+test "phrase completion suggests bounded heading prefixes without duplicating the closing bracket" {
+    check_phrase("　", "【発明の詳", "", "【発明の詳細な説明】", "【発明の詳細な説明】")
+    check_phrase("\u{feff}【書類名】　明細書\r\n　", "【発明が", "】", "【発明が解決しようとする課題】", "【発明が解決しようとする課題")
+    check_phrase("【技術分野】\n", "【実", "】", "【実施例】", "【実施例")
+    check_phrase("", "【実施例", "", "【実施例】", "【実施例】")
+    let first = phrase_at("【発", "】", .Character("発"))
+    assert first is .Some(list) && list.items.len() > 1 && list.items.len() <= 4 && list.is_incomplete
+    for text in ["発明の詳", "　【", "【請求", "【未登録", "本文中の【実", "// 【実", "【実施例】"] {
+        assert phrase_at(text, "", .Invoked).is_none()
+    }
+    assert phrase_at("【実", "施例】", .Invoked).is_none()
+    assert phrase_at("【実施例", "】", .Invoked).is_none()
+}
+
+test "phrase completion rejects unsupported documents, invalid coordinates and claim number positions" {
+    let src = "【実施例】\n💧。好ま"
+    let doc = snapshot(src.clone(), .Utf16, 1)
+    for pos in [heme.Position { line: 1, character: 1 }, heme.Position { line: 1, character: 99 },
+        heme.Position { line: 2, character: 0 }] {
+        assert phrase_completion(doc, pos, .Invoked).is_none()
+    }
+    let invalid = snapshot(src.clone(), .Utf8, 2)
+    assert phrase_completion(invalid, heme.Position { line: 1, character: 8 }, .Invoked).is_none()
+    let point = doc.position_at(src.len()).get()?
+    let plain = heme.Document.new("file:///draft.txt", "plaintext", 1, src.clone(), .Utf16)
+    let foreign = heme.Document.new("file:///draft%2Euspat", JP_LANGUAGE.clone(), 1, src.clone(), .Utf16)
+    assert phrase_completion(plain, point, .Invoked).is_none()
+    assert phrase_completion(foreign, point, .Invoked).is_none()
+    let claims = snapshot("$src\n【請求項１】箱。\n【請求項２】請求項", .Utf16, 3)
+    let cursor = claims.position_at(claims.text().len()).get()?
+    assert phrase_completion(claims, cursor, .Character("項")).is_none()
+    assert suggestions(claims, parse(claims), cursor) is .Some(list) && list.items[0].label == "請求項１"
+}
+
+test "phrase completion keeps every partial adverb and never adds a second copy on retrigger" (seed: u64, mut t: std.Tape) {
+    let labels = ["好ましくは", "より好ましくは", "さらに好ましくは"]
+    let label = labels[t.pick(labels.len())]
+    let fragments = ["　", "💡を備える。", "🌧️の量は、", "【０００１】", "【0001】　"]
+    let suffixes = ["", "、水", "，水", "１２μｍ", "12 μm"]
+    let tail = suffixes[t.pick(suffixes.len())]
+    let prefix: view str = label[..(2 + t.pick(label.char_count() - 2)) * 3]
+    let left = "【発明の詳細な説明】\n# $seed\r\n${fragments[t.pick(fragments.len())]}"
+    let shown = if digit(tail, 0).is_some() { label.clone() } else { "$label、" }
+    let inserted = if tail.is_empty() { "$label、" } else { label.clone() }
+    check_phrase(left, prefix, tail, shown, inserted)
+    assert phrase_at("$left$inserted", tail, .Incomplete).is_none()
+    assert phrase_at("$left$prefix", "${inserted[prefix.len()..]}$tail", .Invoked).is_none()
+}
+
+test "phrase completion stops searching for distant section headings and resumes at the next one" {
+    let text = "【実施例】\n"
+    for _ in 0..511 { text.push("本文。\n") }
+    assert phrase_at("$text好ま", "", .Invoked).is_some()
+    text.push("本文。\n")
+    assert phrase_at("$text好ま", "", .Invoked).is_none()
+    assert phrase_at("$text【実施例２】\n好ま", "", .Invoked).is_some()
+}
