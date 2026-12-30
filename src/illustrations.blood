@@ -1,0 +1,377 @@
+namespace jppatentls
+
+// Empty scope on a site marks a listing. Otherwise the label is taken
+// from an explicit numbered heading, never inferred from the material.
+priv struct IllScope { label: str = "", comparison: bool = false }
+
+priv struct IllSite {
+    category: str
+    value: str
+    range: heme.Range
+    scope: IllScope = IllScope {}
+}
+
+@derive(Copy)
+priv struct IllGroup { range: heme.Range, first: u64, after: u64 }
+
+priv struct Illustrations {
+    sites: Vec<IllSite> = []
+    groups: Vec<IllGroup> = []
+}
+
+priv const ILL_SITES: u64 = 4096
+priv const ILL_VALUES: u64 = 24
+
+// Each fragment of a wrapped sentence anchors its first byte in the
+// original document encoding, including after a paragraph number.
+@derive(Copy)
+priv struct IllPiece { byte: u64, position: heme.Position }
+
+priv struct IllSentence {
+    text: str = ""
+    pieces: Vec<IllPiece> = []
+    overflow: bool = false
+}
+
+priv struct IllReader {
+    enabled: bool = true
+    scope: IllScope = IllScope {}
+    sentence: IllSentence = IllSentence {}
+}
+
+priv fn ill_position(s: IllSentence, encoding: heme.Encoding, offset: u64, end: bool) -> heme.Position {
+    let selected = s.pieces[0]
+    for piece in s.pieces {
+        if piece.byte > offset || (end && piece.byte == offset) { break }
+        selected = piece
+    }
+    let pos = selected.position
+    pos.character += encoding.units(s.text[selected.byte..offset])
+    pos
+}
+
+priv fn ill_range(s: IllSentence, enc: heme.Encoding, start: u64, end: u64) -> heme.Range {
+    heme.Range { start: ill_position(s, enc, start, false), end: ill_position(s, enc, end, true) }
+}
+
+priv fn ill_paragraph(line: str, start: u64) -> Option<u64> {
+    let at = start
+    for _ in 0..4 {
+        if digit(line, at).is_none() { return .None }
+        at += std.text.scalar_len(line.byte(at))
+    }
+    if !line.matches_at(at, "】") { return .None }
+    .Some(spaces(line, at + "】".len()))
+}
+
+// A numbered paragraph preserves an example heading. A new section,
+// malformed heading, or reference such as （実施例１）を参照 does not.
+priv fn ill_lead(mut reader: IllReader, line: str) -> u64 {
+    let at = spaces(line, 0)
+    if at == line.len() {
+        reader.sentence = IllSentence {}
+        return at
+    }
+    let rest: view str = line[at..trimmed_end(line)]
+    if rest.starts_with("【書類名】") {
+        let title = spaces(rest, "【書類名】".len())
+        reader = IllReader { enabled: rest[title..] == "明細書" }
+        return line.len()
+    }
+    if rest.starts_with("【請求項") || rest.starts_with("【特許請求の範囲】") ||
+       rest.starts_with("【要約】") || jp_section_body(rest).is_some() {
+        reader = IllReader { enabled: false }
+        return line.len()
+    }
+    if rest == "【明細書】" || rest == "【発明を実施するための形態】" {
+        reader = IllReader {}
+        return line.len()
+    }
+    if !reader.enabled { return line.len() }
+    for _ in 0..3 {
+        let square = line.matches_at(at, "【")
+        let round = line.matches_at(at, "（")
+        if !square && !round && !line.matches_at(at, "(") { break }
+        reader.sentence = IllSentence {}
+        let start = spaces(line, at + std.text.scalar_len(line.byte(at)))
+        if square && ill_paragraph(line, start) is .Some(next) { at = next; continue }
+        reader.scope = IllScope {}
+        let comparison = line.matches_at(start, "比較例")
+        if !comparison && !line.matches_at(start, "実施例") { return line.len() }
+        let kind = if comparison { "比較例" } else { "実施例" }
+        let .Some(n) = number(line, spaces(line, start + kind.len())) else { return line.len() }
+        let close = spaces(line, n.end)
+        let mark = if square { "】" } else if round { "）" } else { ")" }
+        if !line.matches_at(close, mark) { return line.len() }
+        at = spaces(line, close + mark.len())
+        if !square && at != line.len() && !line.matches_at(at, "【") { return line.len() }
+        reader.scope = IllScope { label: "$kind${line[n.start..n.end]}", comparison }
+    }
+    at
+}
+
+// Conservative unquoted noun tokens. Preserve spelling, case and width.
+// Do not absorb alternatives, particles or negation into a name.
+priv fn ill_noun(text: str, start: u64) -> Option<u64> {
+    let at = start
+    let has_letter = false
+    while at < text.len() {
+        if jp_alternative(text, at).is_some() { break }
+        let ch = std.text.decode_char(text, at)
+        let c = ch.c
+        if (c >= 0x3400 && c <= 0x9fff) || (c >= 0x30a1 && c <= 0x30fa) || c == 0x30fc ||
+            (c <= 127 && std.text.is_ascii_alpha(c.to_u8())) || (c >= 0xff21 && c <= 0xff3a) ||
+            (c >= 0xff41 && c <= 0xff5a) { has_letter = true }
+        else if digit(text, at).is_none() && c != '-' && c != '－' { break }
+        at += ch.len
+        if at - start > 96 { return .None }
+    }
+    if !has_letter { return .None }
+    .Some(at)
+}
+
+// Keep qualified names intact. A statement about 被膜の金属 cannot
+// supply the value of 基板の金属, or even of an unqualified 金属.
+priv fn ill_category(text: str) -> Option<u64> {
+    let end = ill_noun(text, 0)?
+    while text.matches_at(end, "の") {
+        end = ill_noun(text, end + "の".len())?
+        if end > 96 { return .None }
+    }
+    .Some(end)
+}
+
+priv fn ill_comma(text: str, at: u64) -> u64 {
+    if text.matches_at(at, "、") || text.matches_at(at, "，") || text.matches_at(at, ",") {
+        return spaces(text, at + std.text.scalar_len(text.byte(at)))
+    }
+    at
+}
+
+priv fn ill_ending(tail: str, explicit: bool) -> bool {
+    if tail == "が例示される" || tail == "を例示する" || tail == "を例示できる" { return true }
+    explicit && (tail == "が挙げられる" || tail == "があげられる" || tail == "を使用できる" ||
+        tail == "を用いることができる" || tail == "を使用することができる" || tail == "が使用できる")
+}
+
+// Commit only complete lists with a recognized predicate. A malformed
+// list must never generate a partial "例示のみ" summary.
+priv fn ill_listing(mut data: Illustrations, s: IllSentence, enc: heme.Encoding, category: u64, start: u64) {
+    let text = s.text
+    let at = start
+    let explicit = text.matches_at(at, "例えば")
+    if explicit { at = ill_comma(text, spaces(text, at + "例えば".len())) }
+    let values: Vec<(u64, u64)> = []
+    loop {
+        if values.len() == ILL_VALUES { return }
+        let .Some(end) = ill_noun(text, at) else { return }
+        let after = spaces(text, end)
+        let predicate = if text.matches_at(after, "など") { spaces(text, after + "など".len()) } else { after }
+        if ill_ending(text[predicate..], explicit) {
+            let stop = if text[..end].ends_with("等") { end - "等".len() } else { end }
+            if stop == at { return }
+            values.push((at, stop))
+            break
+        }
+        values.push((at, end))
+        at = ill_comma(text, after)
+        if jp_alternative(text, at) is .Some(join) { at = spaces(text, join) }
+        if at == after { return }
+    }
+    let first = data.sites.len()
+    for pair in values {
+        data.sites.push(IllSite {
+            category: text[..category].clone(), value: text[pair.0..pair.1].clone()
+            range: ill_range(s, enc, pair.0, pair.1)
+        })
+    }
+    data.groups.push(IllGroup { range: ill_range(s, enc, 0, text.len()), first, after: data.sites.len() })
+}
+
+priv fn ill_statement(mut data: Illustrations, reader: IllReader, enc: heme.Encoding) {
+    let s = reader.sentence
+    if s.overflow || s.text.is_empty() { return }
+    let text = s.text
+    if reader.scope.label.is_empty() && !text.contains("例") { return }
+    let .Some(category) = ill_category(text) else { return }
+    let at = spaces(text, category)
+    if text.matches_at(at, "として") {
+        at = spaces(text, at + "として".len())
+        if text.matches_at(at, "は") { at = spaces(text, at + "は".len()) }
+        at = ill_comma(text, at)
+        if text.matches_at(at, "例えば") || text.contains("例示") {
+            ill_listing(mut data, s, enc, category, at)
+            return
+        }
+    } else {
+        if text.matches_at(at, "に") { at += "に".len() }
+        if !text.matches_at(at, "は") { return }
+        at = ill_comma(text, spaces(text, at + "は".len()))
+    }
+    if reader.scope.label.is_empty() { return }
+    let .Some(end) = ill_noun(text, at) else { return }
+    let tail: view str = text[spaces(text, end)..]
+    if tail != "である" && tail != "であった" && tail != "とした" && tail != "を用いた" &&
+        tail != "を使用した" && tail != "を採用した" { return }
+    data.sites.push(IllSite {
+        category: text[..category].clone(), value: text[at..end].clone()
+        range: ill_range(s, enc, at, end)
+        scope: IllScope { label: reader.scope.label.clone(), comparison: reader.scope.comparison }
+    })
+}
+
+priv fn ill_append(mut s: IllSentence, mut col: Columns, text: str, start: u64, stop: u64) {
+    let end = trimmed_end(text[..stop])
+    if s.overflow || end <= start { return }
+    if end - start + s.text.len() > 4096 || s.pieces.len() == 16 {
+        s.overflow = true
+        return
+    }
+    col.units += col.encoding.units(text[col.byte..start])
+    col.byte = start
+    let point = heme.Position { line: col.line, character: col.units }
+    s.pieces.push(IllPiece { byte: s.text.len(), position: point })
+    s.text.push(text[start..end])
+}
+
+// A claims draft (even one containing a comment like 編集例。) needs
+// no per-line setup. Keep possible cues that wrap right after 例.
+priv fn ill_cue(text: str) -> bool {
+    let at = 0u64
+    while at < text.len() {
+        let .Ok(next) = try text.find_from("例", at) else { return false }
+        at = spaces(text, next + "例".len())
+        if text.matches_at(at, "え") || text.matches_at(at, "示") ||
+           text.matches_at(at, "\r") || text.matches_at(at, "\n") { return true }
+    }
+    false
+}
+
+priv fn illustrations(doc: heme.Document) -> Illustrations from {} {
+    if !ill_cue(doc.text()) { return Illustrations {} }
+    let data = Illustrations {}
+    let reader = IllReader {}
+    for i in 0..doc.line_count() {
+        let .Some(line) = doc.line(i) else { continue }
+        let text: view str = line[..comment_start(line)]
+        let start = ill_lead(mut reader, text)
+        let col = Columns { line: i, encoding: doc.encoding() }
+        while start < text.len() {
+            let found = try text.find_from("。", start)
+            let stop = if found is .Ok(index) { index } else { text.len() }
+            // A pasted, non-leading heading is outside the grammar.
+            // It must not silently extend the preceding example.
+            if text[start..stop].contains("【") {
+                reader.scope = IllScope {}
+                reader.sentence = IllSentence {}
+                break
+            }
+            ill_append(mut reader.sentence, mut col, text, start, stop)
+            if stop == text.len() { break }
+            ill_statement(mut data, reader, doc.encoding())
+            if data.sites.len() > ILL_SITES { return Illustrations {} }
+            reader.sentence = IllSentence {}
+            start = spaces(text, stop + "。".len())
+        }
+        if text.len() != line.len() { reader.sentence = IllSentence {} }
+    }
+    if data.groups.is_empty() { return Illustrations {} }
+    move data
+}
+
+// For a single site the selection spans only that value. The category,
+// cue word and surrounding list text select the whole group.
+priv fn ill_same(a: IllSite, b: IllSite) -> bool {
+    a.category == b.category && a.value == b.value
+}
+
+priv fn ill_first(data: Illustrations, selected: IllSite) -> Option<heme.Range> {
+    for site in data.sites {
+        if site.scope.label.is_empty() && ill_same(site, selected) { return .Some(site.range) }
+    }
+    .None
+}
+
+priv fn ill_pick(data: Illustrations, pos: heme.Position, caret: bool) -> Option<IllGroup> {
+    for i in 0..data.sites.len() {
+        let item = data.sites[i]
+        if !item.range.contains(pos) && !(caret && item.range.end == pos) { continue }
+        if !item.scope.label.is_empty() && ill_first(data, item).is_none() { return .None }
+        return .Some(IllGroup { range: item.range, first: i, after: i + 1 })
+    }
+    for group in data.groups {
+        if group.range.contains(pos) { return .Some(group) }
+    }
+    .None
+}
+
+priv fn ill_names(data: Illustrations, selected: IllSite, comparison: bool) -> str {
+    let text = ""
+    let count = 0u64
+    for site in data.sites {
+        if site.scope.label.is_empty() || site.scope.comparison != comparison || !ill_same(site, selected) { continue }
+        if count < 4 {
+            if count > 0 { text.push("、") }
+            text.push("${site.scope.label}（${site.range.start.line + 1}行目）")
+        }
+        count += 1
+    }
+    if count > 4 { text.push("ほか${count - 4}か所") }
+    move text
+}
+
+priv fn ill_summary(data: Illustrations, site: IllSite) -> str {
+    let examples = ill_names(data, site, false)
+    let comparisons = ill_names(data, site, true)
+    if examples.is_empty() && comparisons.is_empty() { return "例示のみ（実施例の記載なし）" }
+    if examples.is_empty() { return "$comparisonsに記載（実施例の記載なし）" }
+    if comparisons.is_empty() { return "$examplesに記載" }
+    "$examplesと$comparisonsに記載"
+}
+
+priv fn illustration_hover(data: Illustrations, pos: heme.Position) -> Option<heme.Hover> from {} {
+    let pick = ill_pick(data, pos, false)?
+    let first = data.sites[pick.first]
+    let text = ""
+    if first.range != pick.range {
+        text = "${first.category}の例示（${pick.after - pick.first}項目）"
+        for i in pick.first..pick.after {
+            let site = data.sites[i]
+            text.push("\n${site.value}　${ill_summary(data, site)}")
+        }
+    } else if first.scope.label.is_empty() {
+        text = "${first.category}の例示「${first.value}」\n${ill_summary(data, first)}"
+    } else {
+        let source = ill_first(data, first)?
+        text = "${first.scope.label}　${first.category}「${first.value}」\n最初の例示は${source.start.line + 1}行目です。"
+    }
+    text.push("\nこの草稿で項目名と語句が一致した明示的な記載に限ります。")
+    .Some(heme.Hover { text: move text, range: .Some(pick.range) })
+}
+
+priv fn ill_locations(data: Illustrations, doc: heme.Document, pick: IllGroup, include: bool) -> Vec<heme.Location> from {} {
+    let result: Vec<heme.Location> = []
+    for site in data.sites {
+        if !include && site.scope.label.is_empty() { continue }
+        for i in pick.first..pick.after {
+            if ill_same(data.sites[i], site) {
+                result.push(doc.location(site.range))
+                break
+            }
+        }
+    }
+    move result
+}
+
+priv fn illustration_links(data: Illustrations, doc: heme.Document, pos: heme.Position,
+    include: bool) -> Option<Vec<heme.Location>> from {} {
+    let pick = ill_pick(data, pos, true)?
+    .Some(ill_locations(data, doc, pick, include))
+}
+
+priv fn illustration_definition(data: Illustrations, doc: heme.Document, pos: heme.Position) -> Option<Vec<heme.Location>> from {} {
+    let pick = ill_pick(data, pos, true)?
+    let first = data.sites[pick.first]
+    if !first.scope.label.is_empty() { return .Some([doc.location(ill_first(data, first)?)]) }
+    .Some(ill_locations(data, doc, pick, false))
+}

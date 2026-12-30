@@ -1,0 +1,225 @@
+namespace jppatentls
+
+priv const ILL_LIST: str = "【０００７】金属としては、例えば、銅、アルミニウム及びチタンが挙げられる。"
+
+priv fn ill_doc(text: str, enc: heme.Encoding) -> heme.Document {
+    heme.Document.new("untitled:collector", JP_LANGUAGE.clone(), 1, text.clone(), enc)
+}
+
+priv fn ill_point(doc: heme.Document, fragment: str) -> Option<heme.Position> {
+    let .Ok(offset) = try doc.text().find(fragment) else { return .None }
+    doc.position_at(offset)
+}
+
+priv fn ill_span(doc: heme.Document, range: heme.Range) -> str {
+    let .Some(a) = doc.offset_at(range.start) else { return "" }
+    let .Some(b) = doc.offset_at(range.end) else { return "" }
+    doc.text()[a..b].clone()
+}
+
+test "illustrations ignore bare materials, other categories, negative or possible choices and partial words" {
+    for line in ["銅を用いた。", "導電材は銅である。", "金属は銅合金である。", "金属は無酸素銅である。",
+                 "金属は銅ではない。", "金属には銅を用いなかった。", "金属には銅を使用できる。",
+                 "金属は銅又はチタンである。", "金属は例えば銅である。", "金属は「銅」である。",
+                 "金属は銅であると仮定した。", "金属は銅である", "# 金属は銅である。", "// 金属は銅である。"] {
+        let doc = ill_doc("$ILL_LIST\n【実施例１】\n【００１３】\n$line", .Utf16)
+        let data = illustrations(doc)
+        let copper = ill_point(doc, "銅、").get()?
+        std.test.assert_msg(illustration_definition(data, doc, copper).get()?.is_empty(), line)
+        let at = doc.text().rfind("銅")?
+        let point = doc.position_at(at).get()?
+        std.test.assert_msg(illustration_hover(data, point).is_none(), line)
+        assert illustration_links(data, doc, point, true).is_none()
+    }
+}
+
+test "illustrations stop at another heading and never assume an experimental section from prose" {
+    for heading in ["", "実施例１を参照する。", "（実施例１）を参照する。", "【実施例１～２】",
+                    "【実施例１】\n【評価方法】", "【実施例２】\n【実施例", "【比較例３】\n（参考例２）",
+                    "【実施例１】\n【書類名】要約書", "【実施例１】\n【請求項２】"] {
+        let doc = ill_doc("$ILL_LIST\n$heading\n【００１３】金属は銅である。", .Utf16)
+        let data = illustrations(doc)
+        let copper = ill_point(doc, "銅、").get()?
+        std.test.assert_msg(illustration_links(data, doc, copper, false).get()?.is_empty(), heading)
+        assert illustration_hover(data, ill_point(doc, "銅で").get()?).is_none()
+    }
+}
+
+test "illustrations require a complete explicitly introduced list outside claims and comments" {
+    for source in ["【請求項１】金属としては、例えば、銅、銀が挙げられる。", "【特許請求の範囲】\n$ILL_LIST",
+                   "【書類名】要約書\n$ILL_LIST", "# $ILL_LIST", "// $ILL_LIST", "銅、銀及びチタンである。",
+                   "金属としては銅、銀が挙げられる。", "例えば、銅、銀が挙げられる。", "金属としては、例えば、銅、",
+                   "金属としては、例えば、銅、【実施例１】銀が挙げられる。", "金属としては、例えば、銅、\n【００１１】銀が挙げられる。",
+                   "金属としては、例えば、銅、\n\n銀が挙げられる。", "金属としては、例えば、銅、、銀が挙げられる。"] {
+        let doc = ill_doc("$source\n【実施例１】\n金属は銅である。", .Utf16)
+        let data = illustrations(doc)
+        let copper = ill_point(doc, "銅").get()?
+        std.test.assert_msg(illustration_hover(data, copper).is_none(), source)
+        assert illustration_definition(data, doc, copper).is_none()
+        assert illustration_hover(data, ill_point(doc, "銅で").get()?).is_none()
+    }
+}
+
+test "illustrations separate listing, numbered example, comparison and unmentioned values with exact ranges" {
+    let choices = "【実施例１】\n【００１３】金属は銅である。\n（実施例２）\n金属にはアルミニウムを用いた。"
+    let more = "【実施例３】金属は銅である。\n【比較例１】\n金属は銅である。"
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let annotated = ILL_LIST.replace("【０００７】", "【０００７】💡。")
+        let doc = ill_doc("$annotated\r\n$choices\r$more", enc)
+        let data = illustrations(doc)
+        let group = ill_point(doc, "例えば").get()?
+        let overview = illustration_hover(data, group).get()?
+        assert overview.text.contains("金属") && overview.text.contains("例示")
+        for word in ["銅", "実施例１", "実施例３", "比較例１", "アルミニウム", "実施例２", "チタン", "例示のみ（実施例の記載なし）"] {
+            std.test.assert_msg(overview.text.contains(word), overview.text)
+        }
+        let all = illustration_definition(data, doc, group).get()?
+        assert all.len() == 4
+        assert illustration_links(data, doc, group, true).get()?.len() == 7
+        let copper = ill_point(doc, "銅、").get()?
+        let listed = illustration_hover(data, copper).get()?
+        assert ill_span(doc, listed.range.get()?) == "銅"
+        assert !listed.text.contains("実施例２")
+        let matches = illustration_definition(data, doc, copper).get()?
+        assert matches.len() == 3
+        for hit in matches {
+            assert hit.uri == doc.uri() && ill_span(doc, hit.range) == "銅"
+            let back = illustration_definition(data, doc, hit.range.start).get()?
+            assert back.len() == 1 && back[0].range == listed.range.get()?
+            let refs = illustration_links(data, doc, hit.range.end, true).get()?
+            assert refs.len() == 4
+            assert illustration_links(data, doc, hit.range.start, false).get()?.len() == 3
+        }
+        let titanium = ill_point(doc, "チタン").get()?
+        let unseen = illustration_hover(data, titanium).get()?
+        assert unseen.text.contains("例示のみ（実施例の記載なし）")
+        assert illustration_definition(data, doc, titanium).get()?.is_empty()
+        assert illustration_links(data, doc, titanium, true).get()?.len() == 1
+        let aluminium = illustration_definition(data, doc, ill_point(doc, "アルミニウム及び").get()?).get()?
+        assert aluminium.len() == 1 && ill_span(doc, aluminium[0].range) == "アルミニウム"
+        let use = illustration_hover(data, aluminium[0].range.start).get()?
+        assert use.text.contains("実施例２") && use.text.contains("金属") && use.text.contains("アルミニウム")
+    }
+}
+
+test "illustrations remain category-specific for repeated listings and comparisons before a list" {
+    let early = "【比較例１】\n金属は銅である。\n【実施例２】\n導電材は銅である。\n【発明を実施するための形態】"
+    let text = "$early\n$ILL_LIST\n金属として、例えば銅、銀又は金を使用できる。\n導電材として、例えば銅又は銀を使用できる。"
+    let doc = ill_doc(text, .Utf16)
+    let data = illustrations(doc)
+    let comparison = ill_point(doc, "銅である。\n【実施例").get()?
+    let first = illustration_definition(data, doc, comparison).get()?
+    assert first.len() == 1 && first[0].range.start == ill_point(doc, "銅、アルミ").get()?
+    let title = illustration_hover(data, first[0].range.start).get()?.text
+    assert title.contains("比較例１") && title.contains("実施例の記載なし") && !title.contains("例示のみ")
+    assert illustration_links(data, doc, comparison, true).get()?.len() == 3
+    let other = illustration_definition(data, doc, ill_point(doc, "銅又は銀").get()?).get()?
+    assert other.len() == 1 && other[0].range.start.line == 3
+}
+
+test "illustrations handle wrapped alternatives and material names in all three negotiated encodings" {
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        for br in ["\r", "\n", "\r\n"] {
+            let list = "【０００７】\u{3000}💧。金属として、${br}例えば銅、${br}　アルミニウム${br}又はチタンを使用できる。"
+            let example = "（実施例1）${br}【0013】金属には${br}　アルミニウム${br}を用いた。"
+            let doc = ill_doc("$list$br$example", enc)
+            let data = illustrations(doc)
+            let value = ill_point(doc, "アルミニウム").get()?
+            let first = illustration_hover(data, value).get()?
+            assert ill_span(doc, first.range.get()?) == "アルミニウム"
+            let def = illustration_definition(data, doc, value).get()?
+            assert def.len() == 1 && ill_span(doc, def[0].range) == "アルミニウム"
+            assert def[0].range.start.line == 6
+            let text = illustration_hover(data, def[0].range.start).get()?.text
+            assert text.contains("実施例1") && !text.contains("比較例")
+        }
+    }
+}
+
+test "illustrations keep exact qualified categories and exclude the final list marker from a value" {
+    for phrase in ["銅、チタン等が例示される", "例えば銅又はチタンなどが挙げられる", "銅及びチタンを例示する"] {
+        let doc = ill_doc("基板の金属として、$phrase。\n【実施例１】\n被膜の金属はチタンである。\n基板の金属はチタンである。", .Utf16)
+        let data = illustrations(doc)
+        let titanium = ill_point(doc, "チタン").get()?
+        let title = illustration_hover(data, titanium).get()?
+        assert ill_span(doc, title.range.get()?) == "チタン"
+        assert title.text.contains("基板の金属") && title.text.contains("実施例１")
+        let sites = illustration_definition(data, doc, titanium).get()?
+        assert sites.len() == 1 && sites[0].range.start.line == 3
+    }
+}
+
+test "illustrations never carry an example past a pasted heading or an unrelated parenthetical" {
+    let finish = "【００１２】金属は銅である。"
+    for extra in ["前の記載。【評価方法】", "参照。【比較例１～２】", "【実施例０】", "（実施例２）を参照。"] {
+        let doc = ill_doc("$ILL_LIST\n【実施例１】\n$extra\n$finish", .Utf16)
+        let data = illustrations(doc)
+        assert illustration_hover(data, ill_point(doc, "銅で").get()?).is_none()
+    }
+}
+
+test "illustrations skip oversized sentences and never publish a truncated list" {
+    let repeated = "銅、".repeat(ILL_VALUES)
+    for chunk in [repeated, "銅".repeat(1400), "銅、\r\n".repeat(16)] {
+        let doc = ill_doc("金属として例えば、${chunk}銀が挙げられる。\n$ILL_LIST", .Utf16)
+        let data = illustrations(doc)
+        assert data.groups.len() == 1
+        assert illustration_hover(data, ill_point(doc, "銀").get()?).is_none()
+    }
+}
+
+test "illustrations keep both endpoints of a material wrapped inside a token" {
+    let metal = "アルミ\r\n　ニウム"
+    let text = "金属としては、例\nえば、銅又は${metal}が挙げられる。\n（実施例９）\n金属は${metal}である。"
+    for enc in [heme.Encoding.Utf8, heme.Encoding.Utf16, heme.Encoding.Utf32] {
+        let doc = ill_doc(text, enc)
+        let data = illustrations(doc)
+        let point = ill_point(doc, "ニウム").get()?
+        let chosen = illustration_hover(data, point).get()?
+        assert ill_span(doc, chosen.range.get()?) == metal
+        let hit = illustration_definition(data, doc, point).get()?[0]
+        assert ill_span(doc, hit.range) == metal
+        assert hit.range.start.line == 4 && hit.range.end.line == 5
+    }
+}
+
+test "illustrations avoid claim-only setup and preserve section boundaries" {
+    let doc = ill_doc("# 編集例。\n【請求項１】金属は銅である。", .Utf16)
+    assert !ill_cue(doc.text()) && illustrations(doc).sites.is_empty()
+    let head = "【書類名】明細書\n$ILL_LIST\n　【実施例 １】\n【０013】\n金属として、銅を使用した。"
+    for boundary in ["【書類名】特許請求の範囲", "【請求項１】", "【書類名】図面", "【書類名】要約書"] {
+        let combined = ill_doc("$head\n$boundary\n【実施例２】\n金属は銅である。", .Utf16)
+        let data = illustrations(combined)
+        let copper = ill_point(combined, "銅、").get()?
+        let supported = illustration_definition(data, combined, copper).get()?
+        assert supported.len() == 1 && supported[0].range.start.line == 4
+    }
+}
+
+test "illustrations keep printed values and coordinates through arbitrary wrapped fragments" (seed: u64, mut t: std.Tape) {
+    let enc: heme.Encoding = match seed % 3 { 0 => .Utf8, 1 => .Utf16, _ => .Utf32 }
+    let pieces = ["【０００１】", "【実施例１】", "（比較例２）", "【書類名】要約書", "【書類名】明細書", "\n", "\r", "\r\n", "。", "💡", "　",
+                  "金属", "としては", "例えば、", "銅", "金", "アルミ", "ニウム", "及び", "が挙げられる。", "は銅である。", "金属は銅である。", ILL_LIST]
+    let text = "$ILL_LIST\n"
+    for _ in 0..32 { text.push(pieces[t.pick(pieces.len())]) }
+    let doc = ill_doc(text, enc)
+    let data = illustrations(doc)
+    let offset = 0u64
+    for site in data.sites {
+        let a = doc.offset_at(site.range.start).get()?
+        let b = doc.offset_at(site.range.end).get()?
+        assert a >= offset && a < b
+        assert doc.range(a, b) == .Some(site.range)
+        let raw = ill_span(doc, site.range)
+        assert raw.replace("\r", "").replace("\n", "").replace("　", "") == site.value
+        offset = b
+    }
+}
+
+test "illustrations discard the whole index if the last selection could fall beyond its site limit" {
+    let choices = "金属は銅である。\n".repeat(ILL_SITES)
+    let doc = ill_doc("$ILL_LIST\n【実施例１】\n${choices}金属はチタンである。", .Utf16)
+    let data = illustrations(doc)
+    assert data.groups.is_empty() && data.sites.is_empty()
+    assert illustration_hover(data, ill_point(doc, "チタン").get()?).is_none()
+}
