@@ -9,7 +9,7 @@ to avoid duplicate providers and warnings.
 
 ## Try the example
 
-1. Press **Ctrl+Shift+P** and choose **Heme JP Patent: Open Japanese Example**.
+1. Press **Ctrl+Shift+P** and choose **Heme JP Patent: Open Example**.
    It opens a fresh, unsaved copy of a synthetic draft.
 2. In **Outline**, select `請求項２`. **Shift+F12** finds the reference
    within `１～３` in claim 4.

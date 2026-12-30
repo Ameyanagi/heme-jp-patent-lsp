@@ -92,6 +92,7 @@ test "only the exact Japanese language ID enables analysis and queries even for 
         let _ = app.handle(ACTION_INIT)?
         let _ = app.handle(READY)?
         assert app.handle(OPEN.replace(JP_LANGUAGE, language))?.is_empty()
+        assert app.documents().len() == 0
         for request in [HOVER, HOVER.replace("hover", "definition"), HOVER.replace("hover", "completion"), REFS, SYMBOLS, ACTION_REQUEST] {
             let reply = app.handle(request)?
             assert reply.len() == 1
@@ -100,12 +101,28 @@ test "only the exact Japanese language ID enables analysis and queries even for 
         assert app.handle(FIX)?.is_empty()
         let after = app.handle(SYMBOLS)?
         std.json.Cursor.new(after[0]).field("result")?.as_null()?
-        let _ = app.handle(CLOSE)?
+        assert app.handle(CLOSE)?.is_empty()
         assert published(app.handle(OPEN)?)?.len() == 1
         let _ = app.handle(CLOSE)?
         assert app.handle(OPEN.replace(JP_LANGUAGE, language))?.is_empty()
         let again = app.handle(SYMBOLS)?
         std.json.Cursor.new(again[0]).field("result")?.as_null()?
+        // The other mode did not own this URI. Reopen it without a close.
+        assert published(app.handle(OPEN)?)?.len() == 1
+    }
+}
+
+test "explicit Japanese mode accepts neutral names and skips US paths even with escapes" {
+    let app = server()
+    let _ = app.handle(ACTION_INIT)?
+    let _ = app.handle(READY)?
+    for name in ["notes.uspat", "notes.UsPaT?source=.jppat", "草稿%2eus%70at#tab", "x.%75%73%70%61%74"] {
+        assert app.handle(OPEN.replace("lamp.jppat", name))?.is_empty()
+        let result = app.handle(SYMBOLS.replace("lamp.jppat", name))?
+        std.json.Cursor.new(result[0]).field("result")?.as_null()?
+    }
+    for uri in ["untitled:draft", "file:///draft", "file:///notes.txt", "file:///draft.jppat?from=x.uspat"] {
+        assert published(app.handle(OPEN.replace("file:///lamp.jppat", uri))?)?.len() == 1
     }
 }
 

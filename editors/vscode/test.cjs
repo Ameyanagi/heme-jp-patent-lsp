@@ -18,13 +18,34 @@ async function waitFor(check, message) {
 
 const sample = {
   id: 'heme-patent-jp', name: '請求項１', preview: '傾斜板',
-  command: 'heme-jp-patent.openExample', title: 'Open Japanese Example',
+  command: 'heme-jp-patent.openExample', title: 'Open Example',
   first: '請求項１に記載', missing: '９', range: '１～３', repair: '２', second: '請求項２', last: '５'
 }
 
 async function fixes(doc, selection, kind = 'quickfix') {
   const actions = await run('CodeAction', doc.uri, selection, kind)
   return (actions ?? []).filter(action => action.title.startsWith('引用を請求項'))
+}
+
+// VS Code cancels pending actions when its provider registry changes during
+// startup. A late cancellation can turn three returned actions into [].
+// Bound repeated positive lookups to the same snapshot while providers register.
+// https://github.com/microsoft/vscode/blob/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/src/vs/editor/contrib/codeAction/browser/codeAction.ts#L143-L148
+async function offeredFixes(doc, selection) {
+  const version = doc.version
+  const current = () => !doc.isClosed && doc.version === version && doc.languageId === sample.id
+  for (const delay of [0, 40, 80, 160, 320]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+    assert.ok(current(), 'The selected draft changed during the Quick Fix probe')
+    try {
+      const actions = await fixes(doc, selection)
+      assert.ok(current(), 'The selected draft changed before the Quick Fix reply')
+      if (actions.length) return actions
+    } catch (error) {
+      if (error?.name !== 'Canceled') throw error
+    }
+  }
+  return []
 }
 
 async function exerciseQuickFix(doc, warning, outline) {
@@ -38,7 +59,7 @@ async function exerciseQuickFix(doc, warning, outline) {
   assert.deepEqual(await fixes(doc, outline[4].range), [])
   let selected
   for (const selection of [range, new vscode.Range(range.start, range.start), new vscode.Range(range.end, range.end)]) {
-    const actions = await fixes(doc, selection)
+    const actions = await offeredFixes(doc, selection)
     assert.equal(actions.length, 3, `Expected 3 choices for ${sample.id} at ${selection.start.character}`)
     for (const [i, action] of actions.entries()) {
       assert.equal(action.kind?.value, 'quickfix')

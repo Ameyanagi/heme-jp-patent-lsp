@@ -23,7 +23,7 @@ scripts/package.sh
 code --install-extension "$PWD/dist/heme-jp-patent-linux-x64.vsix"
 ```
 
-1. Press **Ctrl+Shift+P** and choose **Heme JP Patent: Open Japanese Example**. Each invocation opens a fresh, unsaved copy with five claims. You can also open the saved [dew.jppat](examples/dew.jppat) directly.
+1. Press **Ctrl+Shift+P** and choose **Heme JP Patent: Open Example**. Each invocation opens a fresh, unsaved copy with five claims. You can also open the saved [dew.jppat](examples/dew.jppat) directly.
 2. In **Outline**, choose `請求項２` and press **Shift+F12**. The references include the interval `１～３` in claim 4. Hover over an explicit reference for a preview, or use **F12** to visit its heading.
 3. In the last claim, place the caret on the underlined `９` after `請求項` and press **Ctrl+.**. Read the excerpts. For this exercise, choose **引用を請求項２に変更**. Only `９` changes to `２`. The warning clears and **F12** now leads to claim 2.
 4. Press **Ctrl+Z** once to restore the text and warning. To try completion, delete `９` and press **Ctrl+Space** just after `請求項`.
@@ -82,7 +82,7 @@ scripts/fetch.sh
 blood build --frozen --release -o heme-jp-patent-lsp
 ```
 
-Send `languageId` exactly `heme-patent-jp`. The server ignores analysis for all other language IDs, even on a `.jppat` URI. Its diagnostic source is `heme-jp-patent`. It supports UTF-8, UTF-16 and UTF-32 positions, incremental synchronization, symbols, hover, definitions, references, completion and Quick Fixes. For [versioned edits](https://github.com/Ameyanagi/heme-lsp/blob/94c77dfe032c06db47989317c92e3ddb7ee3a310/docs/actions.md), advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards late actions if the document closes, changes version or language, or the request is canceled.
+Send `languageId` exactly `heme-patent-jp`. Heme ignores other language IDs before storing a snapshot, even on a `.jppat` URI. The server also skips analysis for `.uspat` paths if the user overrides their mode. Untitled buffers and neutral names such as `.txt` follow the selected mode. Its diagnostic source is `heme-jp-patent`. It supports UTF-8, UTF-16 and UTF-32 positions, incremental synchronization, symbols, hover, definitions, references, completion and Quick Fixes. For [versioned edits](https://github.com/Ameyanagi/heme-lsp/blob/4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a/docs/actions.md), advertise `textDocument.codeAction.codeActionLiteralSupport` and `workspace.workspaceEdit.documentChanges`. The VS Code client discards late actions if the document closes, changes version or language, or the request is canceled.
 
 Local edits rescan from the preceding heading through the next unchanged heading. Later positions shift and diagnostics are rechecked across the draft. Changed section labels and ambiguous boundaries trigger a full rebuild. A range occupies one index entry. Beyond 4,096 headings or 16,384 citation entries the server reports a limit and discards the partial index. Heme caps LSP payloads at 16 MiB.
 
@@ -112,6 +112,6 @@ For [paired edit and full-parse benchmarks](src/benchmark_tests.blood), use `blo
 
 ## Provenance and license
 
-This independent Japanese server was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). Its Blood namespace is `jppatentls`. The [manifest](package.blood) and [lock](package.lock) pin the public [Heme framework at 94c77df](https://github.com/Ameyanagi/heme-lsp/commit/94c77dfe032c06db47989317c92e3ddb7ee3a310).
+This independent Japanese server was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba). Its Blood namespace is `jppatentls`. The [manifest](package.blood) and [lock](package.lock) pin the public [Heme framework at 4b8d98a](https://github.com/Ameyanagi/heme-lsp/commit/4b8d98a3406b5c0f436a84c4fa15c7e2d9861f6a).
 
 You may use the original code under either the [MIT License](LICENSE-MIT) or the [Apache License, Version 2.0](LICENSE-APACHE), at your option. The SPDX expression is `MIT OR Apache-2.0`. See [third-party notices](THIRD-PARTY-NOTICES.md) for upstream components.

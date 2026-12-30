@@ -14,9 +14,9 @@ priv fn findings(mut draft: Draft, doc: heme.Document) -> Vec<heme.Diagnostic> f
 
 priv fn analyze(mut session: Session, ctx: heme.Context, mut client: heme.Client) {
     let doc = ctx.document
-    // A raw LSP client can send unrelated buffers even though the VS Code
-    // selector excludes them. Leave them out of the index and stay silent.
-    if doc.language_id() != JP_LANGUAGE { return }
+    // Heme filters other language IDs before storage. An explicit US
+    // filename also stays out of the index after a manual mode override.
+    if conflicting_suffix(doc.uri()) { return }
     if ctx.previous is .Some(previous) && session.drafts.index_of_str_opt(doc.uri()) is .Some(index) {
         let reused = false
         session.drafts.with_value_mut(index, |mut draft| {
@@ -116,6 +116,7 @@ priv fn references(mut session: Session, ctx: heme.Context, pos: heme.Position, 
 
 priv fn server() -> heme.Server<Session> {
     let handlers = heme.Handlers<Session> {
+        language_ids: [JP_LANGUAGE]
         server_info: .Some(heme.ServerInfo { name: "Heme JP Patent" })
         analyze: .Some(analyze)
         removed: .Some(removed)

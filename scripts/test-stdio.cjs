@@ -111,6 +111,8 @@ test('Japanese drafts over stdio, including isolation, edits and undo', { timeou
       }), null)
     }
     assert.equal(await request('textDocument/codeAction', { textDocument, range, context }), null)
+    send('textDocument/didClose', { textDocument })
+    assert.equal(await request('textDocument/documentSymbol', { textDocument }), null)
   }
 
   for (const uri of [pathToFileURL(file).href, 'untitled:dew.jppat']) {
