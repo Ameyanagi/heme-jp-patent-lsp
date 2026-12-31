@@ -2,6 +2,8 @@
 
 Compare numeric ranges, track explicit examples and navigate claim references in Japanese patent drafts. Heme JP Patent indexes each open document separately, warns about broken links and offers edits you can review. The server runs locally over standard I/O. The VS Code extension works in Restricted Mode.
 
+Read the [documentation site](https://ameyanagi.github.io/heme-jp-patent-lsp/) for guides on [installation and walkthroughs](https://ameyanagi.github.io/heme-jp-patent-lsp/getting-started/), [specification ranges and inlay hints](https://ameyanagi.github.io/heme-jp-patent-lsp/specification/), [claims and Quick Fixes](https://ameyanagi.github.io/heme-jp-patent-lsp/claims/), [navigation and structure](https://ameyanagi.github.io/heme-jp-patent-lsp/features/) and [runtime and protocol details](https://ameyanagi.github.io/heme-jp-patent-lsp/protocol/).
+
 ```text
 【書類名】特許請求の範囲
 【請求項１】取り外し可能な受け皿を備える集露器。
@@ -38,7 +40,7 @@ Choose **Heme JP Patent: Open Specification Example** in the Command Palette. Th
 
 コマンドパレットで **Heme JP Patent: 明細書のサンプルを開く** を選びます。架空の「検査片を備えた結露水回収板」を題材にしています。寸法は説明用の設計値で、実験データではありません。
 
-- **範囲を見比べる**　段落【００１０】の「さらに好ましくは」にマウスを置きます。１７～２０ μm の範囲に対して、実施例２の「１８０００ｎｍ」が「18 μm」として表示されます。実施例２の「１８０００ｎｍ」の右には基本範囲の単位に換算したインレイヒント（`= 18 μm`）も表示され、クリックすると基本範囲へ移動できます。冒頭の「３０μｍ未満」に戻ると、比較例１の３０ μm が上限を含まないため範囲外だと分かります。
+- **範囲を見比べる**　段落【００１０】の「さらに好ましくは」にマウスを置きます。１７～２０ μm の範囲に対して、実施例２の「１８０００ｎｍ」が「18 μm」として表示されます。実施例２の「１８０００ｎｍ」の右には基本範囲の単位に換算したインレイヒント（`= 18 μm`）も表示され、**Ctrl**（macOS は **Cmd**）を押しながらクリックすると基本範囲へ移動できます。冒頭の「３０μｍ未満」に戻ると、比較例１の３０ μm が上限を含まないため範囲外だと分かります。
 - **修正の影響を確認する**　「より好ましくは」の上限「２２」だけを「１９」に変更します。続く「１７μｍ以上２０μｍ以下」の警告を開くと、比較した箇所に移動できます。元に戻すと警告は消えます。
 - **例示をたどる**　段落【０００７】の「例えば」にマウスを置くと、銅、アルミニウム、チタンの記載先が分かります。「銅」で **F12** を押して実施例と比較例を確認し、実施例の「銅」で **F12** を押して戻ります。**Shift+F12** で参照先も一覧できます。
 - **定型文を補完する**　「さらに好ましくは」の部分を「さらに好」と打ち直し、候補を **Tab** で確定します。後ろの数値や読点は残ります。ほかに「例え」「本実施」「以下」などの書き出しや、見出しの「【発」も試せます。IME の確定後に候補が出ない場合は、コマンドパレットから **候補をトリガー** を実行します。
@@ -49,7 +51,7 @@ The [complete example](examples/collector.jppat) includes a specification, four 
 
 - The scanner handles adjacent `好ましくは`, `より好ましくは` and `さらに好ましくは` tiers, open and closed bounds, decimal values, nm, μm, mm, percentages and Celsius. It compares compatible units exactly. A bare wave dash leaves endpoint inclusion uncertain. Reversed or empty ranges are flagged separately. Approximation, rounding, and scientific or grouped notation are outside this grammar.
 - The material list links matching category and value labels to explicit statements such as `金属は銅である。`. A matching name alone cannot establish identical test conditions, disclosure, feasibility or legal support.
-- For each document the measurement and listing indexes are independently withheld above 4,096 entries. The scanner considers at most 24 alternatives per list. Range hovers show at most 16 other entries. At most 32 range warnings are added. Prose completion looks back at most 512 lines and 128 KiB for a recognized section. It does not fill in measurements or assert that any test was run.
+- For each document the measurement and listing indexes are independently withheld above 4,096 entries. A list with more than 24 alternatives is skipped. Range hovers show at most 16 other entries. At most 32 range warnings are added. Prose completion looks back at most 512 lines and 128 KiB for a recognized section. It does not fill in measurements or assert that any test was run.
 
 ## Try the claim example
 
@@ -109,7 +111,7 @@ Completion offers earlier, unambiguous headings at recognized citation positions
 | `self-reference` | A claim cites itself directly or within a range. |
 | `reversed-range` | The first endpoint exceeds the last. |
 
-Each citation entry produces at most one warning. The first 100 warnings are shown, followed by a summary when necessary. A missing-number hover is suppressed when the same warning is already visible at that position. Overlapping intervals only trigger a repetition warning for a repeated printed endpoint.
+Each citation entry produces at most one warning. The first 100 claim warnings are shown, followed by a `warning-limit` notice when necessary. Numeric ranges use `preference-range` and `empty-measure-range`. A draft beyond the index limits gets a single `draft-limit` notice for its claims. A missing-number hover is suppressed when the same warning is already visible at that position. Overlapping intervals only trigger a repetition warning for a repeated printed endpoint.
 
 **Quick Fix** applies to a visible `missing-claim` warning for a single explicit number. Select its digits exactly, or put the caret on or immediately after them. Up to four eligible earlier headings appear in document order with excerpts. The last option reports any additional eligible headings omitted. No choice is preferred or applied automatically. One versioned edit preserves the digit width and leaves the rest of the draft untouched. An editor with change annotations can show `引用番号の変更` and the two numbers in a preview. The annotation never asks for confirmation.
 
@@ -159,6 +161,15 @@ scripts/test-vscode.sh --packaged
 The property sweep compares incremental and fresh parses after arbitrary edits. Differential `check_rebuild` checks and `heme_verify` matrix and scenario tests verify incremental `reuse(...)`, UTF-8/UTF-16/UTF-32 × `Minimal`/`Standard`/`Modern` capability profiles, edit/undo/close/reopen lifecycles and `.uspat` exclusion. The [stdio test](scripts/test-stdio.cjs) drives the compiled server directly against saved and unsaved examples, including unrelated language IDs, wrapped publication citations, status changes and exact versioned edits. It also checks the claim tree, folds, highlights, selections, unit-conversion inlay hints, `LocationLink` definitions, Markdown hover and annotated edits. Each editor run uses fresh profiles (Xvfb on Linux) in Restricted Mode and exercises cold starts by filename and both commands. The specification run checks exact units, unit-conversion inlay hints, linked ranges, reverse navigation, changed examples, automatic and manual completion, and Undo. The second run installs only the generated VSIX. Tests cover mode changes, an unrelated `.uspat`, server restart, navigation, the claim tree, folding, selection, completion, the `２` choice and one Undo, and verify that files and settings are unchanged.
 
 For [paired edit and full-parse benchmarks](src/benchmark_tests.blood), use `blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100`. Both paths compute diagnostics. Timings exclude snapshot creation and editor communication.
+
+## Heme family
+
+- [Heme](https://ameyanagi.github.io/heme-lsp/), the LSP framework for Blood ([source](https://github.com/Ameyanagi/heme-lsp))
+- [Heme US Patent](https://ameyanagi.github.io/heme-us-patent-lsp/) for US patent drafts ([source](https://github.com/Ameyanagi/heme-us-patent-lsp))
+- [Heme JP Law](https://ameyanagi.github.io/heme-jp-law-lsp/) for Japanese statutory drafts ([source](https://github.com/Ameyanagi/heme-jp-law-lsp))
+- [Heme US Law](https://ameyanagi.github.io/heme-us-law-lsp/) for US statutory drafts ([source](https://github.com/Ameyanagi/heme-us-law-lsp))
+
+To edit or test this project's documentation site, see [website](website/README.md).
 
 ## Provenance and license
 
