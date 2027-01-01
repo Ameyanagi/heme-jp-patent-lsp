@@ -1,6 +1,6 @@
 # Runtime, protocol and verification
 
-Heme JP Patent is an independent Blood language server built on the [Heme framework](https://ameyanagi.github.io/heme-lsp/) (`0e3e014`). It runs strictly offline over standard I/O and indexes each open document in isolation.
+Heme JP Patent is an independent Blood language server built on the [Heme framework](https://ameyanagi.github.io/heme-lsp/) (`7039639`). It runs strictly offline over standard I/O and indexes each open document in isolation.
 
 ## Standalone stdio server
 
@@ -27,7 +27,7 @@ The Blood manifest ([package.blood](../package.blood)) declares only one runtime
 ```blood
 Package {
     name: "jppatentls"
-    toolchain: "0.0.26"
+    toolchain: "0.0.30"
     entry: "jppatentls.main"
     caps: [.Stdio]
 }
@@ -52,7 +52,7 @@ For local extension development, run `scripts/build.sh` followed by:
 code --extensionDevelopmentPath="$PWD/editors/vscode" examples/dew.jppat
 ```
 
-The [CI workflow](../.github/workflows/ci.yml) runs on both `ubuntu-24.04` (`linux-x64`) and `macos-15` (`darwin-arm64`), pinning Blood 0.0.26, Node 24.13.1 and VS Code 1.151.1. Run the full verification suite locally (install ShellCheck, actionlint, Xvfb and xauth on Linux; native VS Code and GNU coreutils on macOS; set `VSCODE_BIN` if desktop VS Code is outside `PATH`):
+The [CI workflow](../.github/workflows/ci.yml) runs on both `ubuntu-24.04` (`linux-x64`) and `macos-15` (`darwin-arm64`), pinning Blood 0.0.30, Node 24.13.1 and VS Code 1.151.1. Run the full verification suite locally (install ShellCheck, actionlint, Xvfb and xauth on Linux; native VS Code and GNU coreutils on macOS; set `VSCODE_BIN` if desktop VS Code is outside `PATH`):
 
 ```sh
 shellcheck scripts/*.sh
@@ -84,7 +84,7 @@ blood bench --frozen --samples 15 --warmup-ms 25 --min-ms 100
 
 ## Heme ecosystem and license
 
-Heme JP Patent was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba) under the Blood namespace `jppatentls`, pinning [Heme at 0e3e014](https://github.com/Ameyanagi/heme-lsp/commit/0e3e014772ca130b6f9fc0da5f8096873f69154b).
+Heme JP Patent was extracted from [Ameyanagi/heme-patent-lsp at d58630c](https://github.com/Ameyanagi/heme-patent-lsp/commit/d58630c88bd4c84057a5ef593a47add8989da3ba) under the Blood namespace `jppatentls`, pinning [Heme at 7039639](https://github.com/Ameyanagi/heme-lsp/commit/70396398deb96905ba6fb223763d5fe6eb5f3915).
 
 | Project | Guides | Source |
 | --- | --- | --- |

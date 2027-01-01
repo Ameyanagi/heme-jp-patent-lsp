@@ -6,7 +6,7 @@ If you previously installed the combined extension, **uninstall `heme-local.heme
 
 ## Install the VS Code extension
 
-Build the local, unsigned VSIX from the repository root on Linux x64 or macOS 15+ on Apple silicon. You need [Blood](https://github.com/anomalyco/blood) 0.0.26, Clang 16+, Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. The build fetches locked dependencies; the installed extension needs no runtime downloads.
+Build the local, unsigned VSIX from the repository root on Linux x64 or macOS 15+ on Apple silicon. You need [Blood](https://github.com/anomalyco/blood) 0.0.30, Clang 16+ on Linux x64 (Apple Clang 17+ or Clang 18+ on Apple silicon), Git, Node.js 22+ with npm, Bash, unzip and desktop VS Code. The build fetches locked dependencies; the installed extension needs no runtime downloads.
 
 ```sh
 scripts/package.sh

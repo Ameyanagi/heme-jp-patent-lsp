@@ -121,9 +121,9 @@ test "stale items are answered from the live draft or not at all" {
     assert callers(mut c, two[0])? == "請求項３<3:２> 請求項４<4:１～３> " && callees(mut c, two[0])? == "請求項１<2:１> "
     c.replace(uri, text.replace("【請求項２】", "【請求項７】"))?
     assert c.incoming_calls(two[0])?.is_none() && c.outgoing_calls(two[0])?.is_none()
-    // Heme refuses a range outside the current text before asking the service.
-    c.replace(uri, "【請求項２】灯。")?
-    assert (try c.outgoing_calls(two[0])) is .Err(.Rejected { code, .. }) && code == -32602
+    // Even when the draft shrinks past the item's old line, the key still resolves against the live draft.
+    c.replace(uri, "【請求項１】灯。【請求項２】請求項１の灯。")?
+    assert callees(mut c, two[0])? == "請求項１<0:１> " && callers(mut c, two[0])?.is_empty()
     c.close(uri)?
     assert c.incoming_calls(two[0])?.is_none() && c.outgoing_calls(two[0])?.is_none()
     c.open(uri, "plaintext", text)?
